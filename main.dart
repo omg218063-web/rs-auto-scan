@@ -778,8 +778,41 @@ class DemoBanner extends StatelessWidget {
 // -------------------------------------------------------------
 // LOGO (drawn with code, no image file needed)
 // -------------------------------------------------------------
-class AppLogo extends StatelessWidget {
+class AppLogo extends StatefulWidget {
   const AppLogo({super.key});
+  @override
+  State<AppLogo> createState() => _AppLogoState();
+}
+
+class _AppLogoState extends State<AppLogo> with SingleTickerProviderStateMixin {
+  late final AnimationController anim =
+      AnimationController(vsync: this, duration: const Duration(seconds: 5))
+        ..repeat();
+
+  @override
+  void dispose() {
+    anim.dispose();
+    super.dispose();
+  }
+
+  Color rainbow(double hue) => HSVColor.fromAHSV(1, hue % 360, .75, 1).toColor();
+
+  // One letter that jumps up and down.
+  Widget letter(String text, double t, double shift) {
+    return Transform.translate(
+      offset: Offset(0, sin(t * pi * 8 + shift) * 7),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 70,
+              height: 1.0,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              color: rainbow(t * 360 + shift * 60),
+              shadows: [
+                Shadow(color: rainbow(t * 360 + shift * 60), blurRadius: 18)
+              ])),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -787,35 +820,51 @@ class AppLogo extends StatelessWidget {
       borderRadius: BorderRadius.circular(22),
       child: CustomPaint(
         painter: LogoBackground(),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Column(
-            children: [
-              const Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: 'R', style: TextStyle(color: Colors.blue)),
-                  TextSpan(text: 'S', style: TextStyle(color: kOrange)),
-                ]),
-                style: TextStyle(
-                    fontSize: 64,
-                    height: 1.0,
-                    fontWeight: FontWeight.w900,
-                    fontStyle: FontStyle.italic),
+        child: AnimatedBuilder(
+          animation: anim,
+          builder: (context, _) {
+            final t = anim.value;
+            // show = 0 hidden, 1 fully visible. RS leaves and comes back.
+            double show = 1;
+            if (t < .12) show = t / .12;
+            if (t > .9) show = (1 - t) / .1;
+            return Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Column(
+                children: [
+                  Opacity(
+                    opacity: show.clamp(0.0, 1.0),
+                    child: Transform.translate(
+                      offset: Offset((1 - show) * -120, 0),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [letter('R', t, 0), letter('S', t, 2)],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Transform.scale(
+                    scale: 1 + sin(t * pi * 10) * .06,
+                    child: CustomPaint(
+                        size: const Size(130, 80), painter: EnginePainter()),
+                  ),
+                  const SizedBox(height: 10),
+                  Text('RS AUTO SCAN',
+                      style: TextStyle(
+                          fontSize: 25,
+                          letterSpacing: 2 + sin(t * pi * 2) * 1.5,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          shadows: [
+                            Shadow(color: rainbow(t * 360), blurRadius: 14)
+                          ])),
+                  const Text('Car Diagnostic',
+                      style: TextStyle(fontSize: 14, color: Colors.white70)),
+                ],
               ),
-              const SizedBox(height: 8),
-              CustomPaint(size: const Size(130, 80), painter: EnginePainter()),
-              const SizedBox(height: 8),
-              const Text('RS AUTO SCAN',
-                  style: TextStyle(
-                      fontSize: 24,
-                      letterSpacing: 2,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white)),
-              const Text('Car Diagnostic',
-                  style: TextStyle(fontSize: 14, color: Colors.white70)),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -990,7 +1039,15 @@ class HomePage extends StatelessWidget {
         runSpacing: 12,
         children: [
           for (final b in list)
-            SizedBox(width: cardWidth, child: brandCard(context, b, h, font)),
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: Duration(milliseconds: 350 + list.indexOf(b) * 90),
+              curve: Curves.easeOutBack,
+              builder: (context, v, child) =>
+                  Transform.scale(scale: v, child: child),
+              child: SizedBox(
+                  width: cardWidth, child: brandCard(context, b, h, font)),
+            ),
         ],
       );
     }));
@@ -1100,7 +1157,7 @@ class _FuelYearPageState extends State<FuelYearPage> {
             const SizedBox(height: 10),
             Wrap(spacing: 10, runSpacing: 10, children: [
               // The newest year comes from the phone date.
-              for (int y = DateTime.now().year; y >= 2000; y--)
+              for (int y = DateTime.now().year + 1; y >= 2000; y--)
                 chip('$y', year == y, () => setState(() => year = y)),
             ]),
             if (year != null && year! < 2008)
@@ -1127,7 +1184,14 @@ class _FuelYearPageState extends State<FuelYearPage> {
                   : () {
                       app.selectCar(Car(widget.brand.name, widget.model, fuel,
                           year!, plate.text.trim()));
-                      Navigator.popUntil(context, (r) => r.isFirst);
+                      if (app.link!.isDemo) {
+                        Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const ConnectPage()));
+                      } else {
+                        Navigator.popUntil(context, (r) => r.isFirst);
+                      }
                     },
             ),
           ],
@@ -1153,43 +1217,10 @@ class _ScanPageState extends State<ScanPage> {
       .showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> connect() async {
-    try {
-      final bt = BluetoothSerial.instance;
-      if (!await bt.requestPermissions()) {
-        if (mounted) message('Nearby devices permission Allow করুন');
-        return;
-      }
-      if (!await bt.requestEnable()) return;
-      final devices = await bt.bondedDevices(); // paired devices
-      if (!mounted) return;
-      if (devices.isEmpty) {
-        message('আগে Phone এর Bluetooth setting এ adapter pair করুন');
-        return;
-      }
-      final picked = await showModalBottomSheet<List<String>>(
-        context: context,
-        builder: (c) => SafeArea(
-          child: ListView(shrinkWrap: true, children: [
-            const ListTile(title: Text('আপনার OBD adapter বেছে নিন')),
-            for (final d in devices)
-              ListTile(
-                leading: const Icon(Icons.bluetooth, size: 32),
-                title: Text('${d.name}', style: const TextStyle(fontSize: 20)),
-                subtitle: Text('${d.address}'),
-                onTap: () => Navigator.pop(c, ['${d.name}', '${d.address}']),
-              ),
-          ]),
-        ),
-      );
-      if (picked == null || !mounted) return;
-      setState(() => busy = 'Adapter connect হচ্ছে...');
-      app.useLink(await BluetoothLink.connect(picked[0], picked[1]));
-      if (mounted) message('Connected ✅');
-    } catch (e) {
-      if (mounted) message('Connect হয়নি: $e');
-    } finally {
-      if (mounted) setState(() => busy = null);
-    }
+    await connectAdapter(context, () {
+      if (mounted) setState(() => busy = 'Adapter connect হচ্ছে...');
+    });
+    if (mounted) setState(() => busy = null);
   }
 
   Future<void> scan() async {
@@ -1210,7 +1241,7 @@ class _ScanPageState extends State<ScanPage> {
       Navigator.push(
           context,
           MaterialPageRoute(
-              builder: (_) => ResultPage(car, link, codes, pending)));
+              builder: (_) => ScanAnimationPage(car, link, codes, pending)));
     } catch (e) {
       if (mounted) message('Scan হয়নি: $e');
     } finally {
@@ -1773,7 +1804,7 @@ class _ProfilePageState extends State<ProfilePage> {
               MaterialPageRoute(builder: (_) => const GuidePage()));
         }),
         const SizedBox(height: 10),
-        const Text('RS Auto Scan v2\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v3\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -1887,6 +1918,263 @@ class _CylinderPageState extends State<CylinderPage> {
             ]);
           },
         ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// BLUETOOTH CONNECT
+// -------------------------------------------------------------
+Future<bool> connectAdapter(BuildContext context, VoidCallback onStart) async {
+  final messenger = ScaffoldMessenger.of(context);
+  void message(String text) =>
+      messenger.showSnackBar(SnackBar(content: Text(text)));
+  try {
+    final bt = BluetoothSerial.instance;
+    if (!await bt.requestPermissions()) {
+      message('Nearby devices permission Allow করুন');
+      return false;
+    }
+    if (!await bt.requestEnable()) return false;
+    final devices = await bt.bondedDevices(); // paired devices
+    if (!context.mounted) return false;
+    if (devices.isEmpty) {
+      message('আগে Phone এর Bluetooth setting এ adapter pair করুন');
+      return false;
+    }
+    final picked = await showModalBottomSheet<List<String>>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          const ListTile(title: Text('আপনার OBD adapter বেছে নিন')),
+          for (final d in devices)
+            ListTile(
+              leading: const Icon(Icons.bluetooth, size: 32),
+              title: Text('${d.name}', style: const TextStyle(fontSize: 20)),
+              subtitle: Text('${d.address}'),
+              onTap: () => Navigator.pop(c, ['${d.name}', '${d.address}']),
+            ),
+        ]),
+      ),
+    );
+    if (picked == null) return false;
+    onStart();
+    app.useLink(await BluetoothLink.connect(picked[0], picked[1]));
+    message('Connected ✅');
+    return true;
+  } catch (e) {
+    message('Connect হয়নি: $e');
+    return false;
+  }
+}
+
+// Shown right after the car is selected.
+class ConnectPage extends StatefulWidget {
+  const ConnectPage({super.key});
+  @override
+  State<ConnectPage> createState() => _ConnectPageState();
+}
+
+class _ConnectPageState extends State<ConnectPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController pulse =
+      AnimationController(vsync: this, duration: const Duration(seconds: 1))
+        ..repeat(reverse: true);
+  bool busy = false;
+
+  @override
+  void dispose() {
+    pulse.dispose();
+    super.dispose();
+  }
+
+  void done() {
+    app.openTab(1);
+    Navigator.popUntil(context, (r) => r.isFirst);
+  }
+
+  Future<void> connect() async {
+    final ok = await connectAdapter(context, () {
+      if (mounted) setState(() => busy = true);
+    });
+    if (!mounted) return;
+    setState(() => busy = false);
+    if (ok) done();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Bluetooth Connect')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(18), children: [
+          Text(app.car?.title ?? '',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 20)),
+          SizedBox(
+            height: 190,
+            child: Center(
+              child: AnimatedBuilder(
+                animation: pulse,
+                builder: (context, _) => Container(
+                  width: 110 + pulse.value * 55,
+                  height: 110 + pulse.value * 55,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color.lerp(kBlue, const Color(0xFF00BCD4),
+                        pulse.value),
+                  ),
+                  child: const Icon(Icons.bluetooth_searching,
+                      size: 70, color: Colors.white),
+                ),
+              ),
+            ),
+          ),
+          const Text(
+              '১. Adapter গাড়িতে লাগান\n২. Ignition ON করুন\n৩. Phone এ adapter pair করুন (1234 / 0000)',
+              style: TextStyle(fontSize: 18, height: 1.7)),
+          const SizedBox(height: 12),
+          if (busy)
+            const Center(child: CircularProgressIndicator())
+          else ...[
+            BigButton('Bluetooth Connect করুন', Icons.bluetooth, kBlue,
+                connect),
+            BigButton('Demo দিয়ে দেখুন', Icons.play_arrow, Colors.blueGrey,
+                done),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// SCAN ANIMATION: checks the codes one by one
+// -------------------------------------------------------------
+class ScanAnimationPage extends StatefulWidget {
+  final Car car;
+  final ObdLink link;
+  final List<String> codes;
+  final List<String>? pending;
+  const ScanAnimationPage(this.car, this.link, this.codes, this.pending,
+      {super.key});
+  @override
+  State<ScanAnimationPage> createState() => _ScanAnimationPageState();
+}
+
+class _ScanAnimationPageState extends State<ScanAnimationPage> {
+  late final List<String> all;
+  Timer? timer;
+  int done = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    bool fits(String c) {
+      final hybridCode = c.startsWith('P0A') || c.startsWith('P3');
+      if (widget.car.fuel == 'Petrol') return !hybridCode;
+      if (widget.car.fuel == 'Electric') {
+        return hybridCode || c.startsWith('P056');
+      }
+      return true;
+    }
+
+    // Codes in the app, plus every code the car reported.
+    all = <String>{
+      ...{...dtcBn.keys, ...extraCodes.keys}.where(fits),
+      ...widget.codes,
+      ...?widget.pending,
+    }.toList()
+      ..sort();
+
+    timer = Timer.periodic(const Duration(milliseconds: 120), (t) {
+      setState(() => done++);
+      if (done >= all.length) t.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Widget row(String c) {
+    var icon = const Icon(Icons.check_circle, color: Colors.green, size: 30);
+    Color? color;
+    if (widget.pending?.contains(c) ?? false) {
+      icon = const Icon(Icons.error, color: kYellow, size: 30);
+      color = const Color(0xFF5A4300);
+    }
+    if (widget.codes.contains(c)) {
+      icon = const Icon(Icons.cancel, color: Colors.red, size: 30);
+      color = const Color(0xFF5D1F1F);
+    }
+    return Card(
+      color: color,
+      child: ListTile(
+        leading: icon,
+        title: Text(c,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        subtitle: Text(meaningOf(c)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final finished = done >= all.length;
+    final bad = widget.codes.length;
+    // While checking: newest on top. After finish: problems on top.
+    final shown = all.take(done).toList().reversed.toList();
+    if (finished) {
+      int rank(String c) => widget.codes.contains(c)
+          ? 0
+          : (widget.pending?.contains(c) ?? false)
+              ? 1
+              : 2;
+      shown.sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : a.compareTo(b));
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(finished ? 'Scan শেষ' : 'Scan হচ্ছে...')),
+      body: SafeArea(
+        child: Column(children: [
+          if (widget.link.isDemo)
+            const Padding(
+                padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
+                child: DemoBanner()),
+          LinearProgressIndicator(
+              value: all.isEmpty ? 1 : done / all.length, minHeight: 14),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: Text(
+                finished
+                    ? 'সমস্যা: $bad টা\n✅ মানে গাড়ি এই code দেয়নি'
+                    : 'Check হচ্ছে $done / ${all.length}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 19)),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: shown.length,
+              itemBuilder: (context, i) => row(shown[i]),
+            ),
+          ),
+          if (finished)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: BigButton('Report ও Code মুছুন', Icons.assignment, kOrange,
+                  () {
+                Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => ResultPage(widget.car, widget.link,
+                            widget.codes, widget.pending)));
+              }),
+            ),
+        ]),
       ),
     );
   }
