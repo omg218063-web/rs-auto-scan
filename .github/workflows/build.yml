@@ -3,6 +3,8 @@ name: Build APK
 
 on:
   push:
+    paths-ignore:
+      - data.json
   workflow_dispatch:
 
 jobs:
@@ -26,12 +28,13 @@ jobs:
           flutter create --project-name rs_auto_scan --org com.rsautoscan --platforms=android app
           cp main.dart app/lib/main.dart
           rm -rf app/test
+          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' app/android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="RS Auto Scan"/' app/android/app/src/main/AndroidManifest.xml
 
       - name: Build APK
         working-directory: app
         run: |
-          flutter pub add shared_preferences
+          flutter pub add shared_preferences bluetooth_serial_next
           flutter build apk --release
 
       - uses: actions/upload-artifact@v7
