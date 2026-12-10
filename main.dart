@@ -1,12 +1,15 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// Step 1: all screens + DEMO MODE (no real Bluetooth yet)
+// Version 2: real Bluetooth ELM327 + DEMO MODE
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:bluetooth_serial_next/bluetooth_serial_next.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -140,9 +143,49 @@ const Map<String, String> dtcBn = {
   'P3000': 'HV Battery সিস্টেম ফল্ট (Toyota) - সাব-কোড চেক করুন',
 };
 
+// Extra codes and models downloaded from GitHub (data.json).
+const String updateUrl =
+    'https://raw.githubusercontent.com/omg218063-web/rs-auto-scan/main/data.json';
+Map<String, String> extraCodes = {};
+Map<String, List<String>> extraModels = {};
+
+void applyExtra(String text) {
+  final j = jsonDecode(text) as Map<String, dynamic>;
+  final codes = Map<String, String>.from(j['codes'] ?? {});
+  final models = (j['models'] as Map<String, dynamic>? ?? {})
+      .map((k, v) => MapEntry(k, List<String>.from(v)));
+  extraCodes = codes;
+  extraModels = models;
+}
+
+// Works only with internet. Without internet the saved copy is used.
+Future<bool> downloadUpdate() async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  try {
+    final request = await client.getUrl(Uri.parse(updateUrl));
+    final response = await request.close();
+    if (response.statusCode != 200) return false;
+    final text = await response
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 10));
+    applyExtra(text);
+    await Store.write('extra', text);
+    return true;
+  } catch (e) {
+    debugPrint('Update failed: $e');
+    return false;
+  } finally {
+    client.close();
+  }
+}
+
+List<String> modelsOf(Brand b) =>
+    {...b.models, ...?extraModels[b.name]}.toList();
+
 // Used when a code is not in our list.
 String meaningOf(String code) {
-  final known = dtcBn[code];
+  final known = extraCodes[code] ?? dtcBn[code];
   if (known != null) return known;
   String area = 'অজানা সিস্টেম';
   if (code.startsWith('P')) area = 'Engine / Transmission';
@@ -153,20 +196,31 @@ String meaningOf(String code) {
 }
 
 // -------------------------------------------------------------
-// OBD CONNECTION
-// In Step 2 we add a real Bluetooth class with the same 3 methods.
+// OBD CONNECTION (demo car and real Bluetooth ELM327)
 // -------------------------------------------------------------
 class LiveData {
-  final int rpm, coolant, speed;
-  final double voltage, hvVoltage, hvTemp, hvPercent;
-  const LiveData(this.rpm, this.coolant, this.speed, this.voltage,
-      this.hvVoltage, this.hvTemp, this.hvPercent);
+  // null = the car did not give this value
+  int? rpm, coolant, speed, intake;
+  double? voltage, load, throttle, hvVoltage, hvTemp, hvPercent;
+  double? shortTrim, longTrim, timing, maf;
+  int? map;
+}
+
+class Cylinder {
+  final int number;
+  final int? now, average; // misfire counts
+  Cylinder(this.number, this.now, this.average);
 }
 
 abstract class ObdLink {
-  Future<List<String>> readCodes(); // real car: command 03
-  Future<void> clearCodes(); // real car: command 04
-  Future<LiveData> readLive(); // real car: 010C, 0105, 010D, 0142
+  bool get isDemo;
+  String get name;
+  Future<List<String>> readCodes(); // command 03 (saved codes)
+  Future<List<String>> readPending(); // command 07 (new, not yet saved)
+  Future<void> clearCodes(); // command 04
+  Future<LiveData> readLive();
+  Future<List<Cylinder>> readMisfire(); // command 06
+  Future<void> close();
 }
 
 // Fake car for testing without an adapter.
@@ -177,13 +231,22 @@ class DemoLink implements ObdLink {
   DemoLink(this.fuel);
 
   @override
+  bool get isDemo => true;
+  @override
+  String get name => 'Demo';
+
+  @override
   Future<List<String>> readCodes() async {
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(const Duration(seconds: 1));
     if (_cleared) return [];
     if (fuel == 'Hybrid') return ['P0A80', 'P3000'];
     if (fuel == 'Electric') return ['P0AA6', 'P0A94'];
     return ['P0301', 'P0171'];
   }
+
+  @override
+  Future<List<String>> readPending() async =>
+      _cleared || fuel != 'Petrol' ? [] : ['P0420'];
 
   @override
   Future<void> clearCodes() async {
@@ -194,15 +257,286 @@ class DemoLink implements ObdLink {
   @override
   Future<LiveData> readLive() async {
     final electric = fuel == 'Electric';
-    return LiveData(
-      electric ? 0 : 750 + _r.nextInt(120),
-      electric ? 35 + _r.nextInt(4) : 86 + _r.nextInt(6),
-      0,
-      13.8 + _r.nextDouble() * 0.4,
-      (electric ? 390 : 201) + _r.nextDouble() * 4,
-      32 + _r.nextDouble() * 3,
-      58 + _r.nextDouble() * 3,
-    );
+    return LiveData()
+      ..rpm = electric ? 0 : 750 + _r.nextInt(120)
+      ..coolant = electric ? 35 + _r.nextInt(4) : 86 + _r.nextInt(6)
+      ..speed = 0
+      ..intake = 34 + _r.nextInt(4)
+      ..voltage = 13.8 + _r.nextDouble() * 0.4
+      ..load = 18 + _r.nextDouble() * 6
+      ..throttle = 12 + _r.nextDouble() * 3
+      ..hvVoltage = (electric ? 390 : 201) + _r.nextDouble() * 4
+      ..hvTemp = 32 + _r.nextDouble() * 3
+      ..hvPercent = 58 + _r.nextDouble() * 3
+      ..shortTrim = electric ? null : _r.nextDouble() * 4 - 2
+      ..longTrim = electric ? null : 6 + _r.nextDouble()
+      ..timing = electric ? null : 10 + _r.nextDouble() * 3
+      ..maf = electric ? null : 2.5 + _r.nextDouble()
+      ..map = electric ? null : 30 + _r.nextInt(5);
+  }
+
+  @override
+  Future<List<Cylinder>> readMisfire() async {
+    if (fuel == 'Electric') return [];
+    final bad = !_cleared && fuel == 'Petrol';
+    return [
+      for (int i = 1; i <= 4; i++)
+        Cylinder(i, i == 1 && bad ? 14 : 0, i == 1 && bad ? 9 : 0)
+    ];
+  }
+
+  @override
+  Future<void> close() async {}
+}
+
+// Turns 2 bytes (4 hex letters) into a code like P0301.
+String decodeDtc(String hex) {
+  final first = int.parse(hex[0], radix: 16);
+  return '${'PCBU'[first >> 2]}${first & 3}${hex.substring(1)}';
+}
+
+// Joins long CAN replies that come in many lines.
+List<String> joinMessages(List<String> lines) {
+  final messages = <String>[];
+  String long = '';
+  int longSize = 0;
+  void finishLong() {
+    if (long.isNotEmpty) {
+      messages.add(long.substring(0, min(long.length, longSize)));
+    }
+    long = '';
+  }
+
+  for (final line in lines) {
+    if (RegExp(r'^[0-9A-F]{3}$').hasMatch(line)) {
+      finishLong();
+      longSize = int.parse(line, radix: 16) * 2;
+    } else if (RegExp(r'^[0-9A-F]:[0-9A-F]+$').hasMatch(line)) {
+      long += line.substring(2);
+    } else if (RegExp(r'^[0-9A-F]+$').hasMatch(line)) {
+      messages.add(line);
+    }
+  }
+  finishLong();
+  return messages;
+}
+
+// Reads the reply of command 03 / 07. mode is '43' or '47'.
+List<String> parseCodes(List<String> lines, String mode, bool isCan) {
+  final messages = joinMessages(lines);
+
+  final codes = <String>{};
+  bool answered = false;
+  for (final m in messages) {
+    if (!m.startsWith(mode)) continue;
+    answered = true;
+    // CAN sends the number of codes first. Older cars do not.
+    int start = 2;
+    int end = m.length;
+    if (isCan && m.length >= 4) {
+      start = 4;
+      end = min(m.length, 4 + int.parse(m.substring(2, 4), radix: 16) * 4);
+    }
+    for (int i = start; i + 4 <= end; i += 4) {
+      final pair = m.substring(i, i + 4);
+      if (pair != '0000') codes.add(decodeDtc(pair));
+    }
+  }
+  if (!answered) throw Exception('গাড়ি থেকে সঠিক উত্তর আসেনি');
+  return codes.toList();
+}
+
+class BluetoothLink implements ObdLink {
+  @override
+  final String name;
+  final Future<void> Function(String) _write;
+  final Future<void> Function() _close;
+  StreamSubscription<List<int>>? _sub;
+  final StringBuffer _buffer = StringBuffer();
+  Completer<String>? _waiting;
+  Future<void> _queue = Future.value();
+  bool _isCan = true;
+
+  BluetoothLink._(this.name, Stream<List<int>> input, this._write, this._close) {
+    _sub = input.listen((bytes) {
+      _buffer.write(String.fromCharCodes(bytes));
+      // ELM327 sends '>' when its answer is complete.
+      final text = _buffer.toString();
+      if (text.contains('>') && _waiting != null && !_waiting!.isCompleted) {
+        _waiting!.complete(text.substring(0, text.indexOf('>')));
+      }
+    });
+  }
+
+  static Future<BluetoothLink> connect(String name, String address) async {
+    final port = await BluetoothSerial.instance
+        .open(address)
+        .timeout(const Duration(seconds: 20));
+    final link = BluetoothLink._(name, port.input, (text) async {
+      await port.writeText(text);
+    }, () async {
+      await port.close();
+    });
+    try {
+      await link._start();
+    } catch (e) {
+      await link.close();
+      rethrow;
+    }
+    return link;
+  }
+
+  // Sends one command and returns the answer lines.
+  // Commands wait in a queue, so they never mix.
+  Future<List<String>> _send(String command) {
+    final result = _queue.then((_) async {
+      _buffer.clear();
+      _waiting = Completer<String>();
+      await _write('$command\r');
+      final answer =
+          await _waiting!.future.timeout(const Duration(seconds: 15));
+      return answer
+          .toUpperCase()
+          .split(RegExp(r'[\r\n]+'))
+          .map((l) => l.replaceAll(' ', '').trim())
+          .where((l) =>
+              l.isNotEmpty && l != command && !l.startsWith('SEARCHING'))
+          .toList();
+    });
+    _queue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  Future<void> _start() async {
+    await _send('ATZ'); // reset
+    for (final c in ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0']) {
+      await _send(c);
+    }
+  }
+
+  // Checks that the car (not only the adapter) is answering.
+  Future<void> _wakeCar() async {
+    final reply = await _send('0100');
+    if (!reply.any((l) => l.startsWith('4100'))) {
+      throw Exception('গাড়ির ECU উত্তর দিচ্ছে না। Ignition ON আছে কি দেখুন।');
+    }
+    final p = (await _send('ATDPN')).join().replaceAll('A', '');
+    // Protocol 6 to 9 = CAN. "A6" means auto + 6.
+    _isCan = p.isEmpty || '6789BC'.contains(p[p.length - 1]);
+  }
+
+  @override
+  bool get isDemo => false;
+
+  @override
+  Future<List<String>> readCodes() async {
+    await _wakeCar();
+    return parseCodes(await _send('03'), '43', _isCan);
+  }
+
+  @override
+  Future<List<String>> readPending() async {
+    final lines = await _send('07');
+    if (lines.any((l) => l.contains('NODATA'))) return [];
+    return parseCodes(lines, '47', _isCan);
+  }
+
+  @override
+  Future<void> clearCodes() async {
+    await _wakeCar();
+    final reply = await _send('04');
+    if (!reply.any((l) => l.startsWith('44'))) {
+      throw Exception('গাড়ি clear command নেয়নি');
+    }
+  }
+
+  // Returns the data bytes of one live value, or null.
+  Future<List<int>?> _pid(String pid, int count) async {
+    final start = '41${pid.substring(2)}';
+    for (final l in await _send(pid)) {
+      if (l.startsWith(start) && l.length >= 4 + count * 2) {
+        return [
+          for (int i = 0; i < count; i++)
+            int.parse(l.substring(4 + i * 2, 6 + i * 2), radix: 16)
+        ];
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<LiveData> readLive() async {
+    final d = LiveData();
+    final rpm = await _pid('010C', 2);
+    if (rpm != null) d.rpm = (rpm[0] * 256 + rpm[1]) ~/ 4;
+    final cool = await _pid('0105', 1);
+    if (cool != null) d.coolant = cool[0] - 40;
+    final speed = await _pid('010D', 1);
+    if (speed != null) d.speed = speed[0];
+    final volt = await _pid('0142', 2);
+    if (volt != null) {
+      d.voltage = (volt[0] * 256 + volt[1]) / 1000;
+    } else {
+      // Some cars do not support 0142. Ask the adapter instead.
+      final rv = (await _send('ATRV')).join().replaceAll('V', '');
+      d.voltage = double.tryParse(rv);
+    }
+    final load = await _pid('0104', 1);
+    if (load != null) d.load = load[0] * 100 / 255;
+    final intake = await _pid('010F', 1);
+    if (intake != null) d.intake = intake[0] - 40;
+    final thr = await _pid('0111', 1);
+    if (thr != null) d.throttle = thr[0] * 100 / 255;
+    final st = await _pid('0106', 1);
+    if (st != null) d.shortTrim = (st[0] - 128) * 100 / 128;
+    final lt = await _pid('0107', 1);
+    if (lt != null) d.longTrim = (lt[0] - 128) * 100 / 128;
+    final tm = await _pid('010E', 1);
+    if (tm != null) d.timing = tm[0] / 2 - 64;
+    final maf = await _pid('0110', 2);
+    if (maf != null) d.maf = (maf[0] * 256 + maf[1]) / 100;
+    final map = await _pid('010B', 1);
+    if (map != null) d.map = map[0];
+    final soc = await _pid('015B', 1);
+    if (soc != null) d.hvPercent = soc[0] * 100 / 255;
+    return d;
+  }
+
+  // Misfire counters. Test IDs A2 = cylinder 1, A3 = cylinder 2 ...
+  @override
+  Future<List<Cylinder>> readMisfire() async {
+    await _wakeCar();
+    if (!_isCan) return [];
+    final result = <Cylinder>[];
+    for (int n = 1; n <= 8; n++) {
+      final mid = (0xA1 + n).toRadixString(16).toUpperCase();
+      int? now, average;
+      for (final m in joinMessages(await _send('06$mid'))) {
+        if (!m.startsWith('46')) continue;
+        // Each record is 9 bytes: id, test, unit, value, min, max.
+        for (int i = 2; i + 18 <= m.length; i += 18) {
+          if (m.substring(i, i + 2) != mid) continue;
+          final test = m.substring(i + 2, i + 4);
+          final value = int.parse(m.substring(i + 6, i + 10), radix: 16);
+          if (test == '0C') now = value;
+          if (test == '0B') average = value;
+        }
+      }
+      if (now != null || average != null) {
+        result.add(Cylinder(n, now, average));
+      }
+    }
+    return result;
+  }
+
+  @override
+  Future<void> close() async {
+    await _sub?.cancel();
+    try {
+      await _close();
+    } catch (e) {
+      debugPrint('Close failed: $e');
+    }
   }
 }
 
@@ -210,10 +544,11 @@ class DemoLink implements ObdLink {
 // APP STATE (selected car, current tab, history)
 // -------------------------------------------------------------
 class Car {
-  final String brand, model, fuel;
+  final String brand, model, fuel, plate;
   final int year;
-  const Car(this.brand, this.model, this.fuel, this.year);
-  String get title => '$brand $model $year ($fuel)';
+  const Car(this.brand, this.model, this.fuel, this.year, [this.plate = '']);
+  String get title =>
+      '$brand $model $year ($fuel)${plate.isEmpty ? '' : ' - $plate'}';
 }
 
 class ScanRecord {
@@ -241,13 +576,27 @@ class AppState extends ChangeNotifier {
 
   void selectCar(Car c) {
     car = c;
-    link = DemoLink(c.fuel); // Step 2: use Bluetooth link when connected
+    // Keep the real adapter if it is connected.
+    if (link == null || link!.isDemo) link = DemoLink(c.fuel);
     tab = 1; // go to Scan screen
+    notifyListeners();
+  }
+
+  void useLink(ObdLink l) {
+    link = l;
+    notifyListeners();
+  }
+
+  Future<void> disconnect() async {
+    await link?.close();
+    link = DemoLink(car?.fuel ?? 'Petrol');
     notifyListeners();
   }
 
   Future<void> load() async {
     try {
+      final extra = await Store.read('extra');
+      if (extra != null) applyExtra(extra);
       garage = await Store.read('garage') ?? '';
       final text = await Store.read('history');
       if (text != null) {
@@ -259,6 +608,7 @@ class AppState extends ChangeNotifier {
       debugPrint('Load failed: $e');
     }
     notifyListeners();
+    if (await downloadUpdate()) notifyListeners();
   }
 
   Future<void> _saveHistory() async {
@@ -588,30 +938,41 @@ class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
   Widget brandCard(BuildContext context, Brand b, double height, double font) {
-    return Material(
-      color: b.color,
-      borderRadius: BorderRadius.circular(18),
+    final big = height > 80;
+    return Ink(
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.lerp(b.color, Colors.white, .22)!, b.color],
+        ),
+        boxShadow: const [
+          BoxShadow(color: Colors.black45, blurRadius: 8, offset: Offset(0, 4))
+        ],
+      ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         onTap: () => Navigator.push(
             context, MaterialPageRoute(builder: (_) => ModelPage(b))),
-        child: SizedBox(
-          height: height,
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (height > 80)
-                  const Icon(Icons.directions_car,
-                      size: 36, color: Colors.white),
-                Text(b.name,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: font,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white)),
-              ],
-            ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (big)
+                const Icon(Icons.directions_car_filled,
+                    size: 40, color: Colors.white),
+              Text(b.name,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: font,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white)),
+              if (big)
+                Text('${modelsOf(b).length} Models',
+                    style: const TextStyle(color: Colors.white70)),
+            ],
           ),
         ),
       ),
@@ -620,7 +981,9 @@ class HomePage extends StatelessWidget {
 
   // Puts cards 2 in a row.
   Widget grid(BuildContext context, List<Brand> list, double h, double font) {
-    return LayoutBuilder(builder: (context, box) {
+    return Material(
+        type: MaterialType.transparency,
+        child: LayoutBuilder(builder: (context, box) {
       final cardWidth = (box.maxWidth - 12) / 2;
       return Wrap(
         spacing: 12,
@@ -630,7 +993,7 @@ class HomePage extends StatelessWidget {
             SizedBox(width: cardWidth, child: brandCard(context, b, h, font)),
         ],
       );
-    });
+    }));
   }
 
   @override
@@ -643,7 +1006,7 @@ class HomePage extends StatelessWidget {
         const Text('গাড়ির Brand বেছে নিন',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
         const SizedBox(height: 10),
-        grid(context, brands.sublist(0, 6), 110, 20),
+        grid(context, brands.sublist(0, 6), 125, 20),
         const SizedBox(height: 18),
         const Text('অন্যান্য Brand', style: TextStyle(fontSize: 18)),
         const SizedBox(height: 10),
@@ -670,7 +1033,7 @@ class ModelPage extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(14),
           children: [
-            for (final m in brand.models)
+            for (final m in modelsOf(brand))
               BigButton(m, Icons.directions_car, brand.color, () {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => FuelYearPage(brand, m)));
@@ -696,6 +1059,13 @@ class FuelYearPage extends StatefulWidget {
 class _FuelYearPageState extends State<FuelYearPage> {
   late String fuel = guessFuel(widget.brand.name, widget.model);
   int? year;
+  final plate = TextEditingController();
+
+  @override
+  void dispose() {
+    plate.dispose();
+    super.dispose();
+  }
 
   Widget chip(String text, bool selected, VoidCallback onTap) {
     return ChoiceChip(
@@ -729,10 +1099,25 @@ class _FuelYearPageState extends State<FuelYearPage> {
             const Text('সাল (Year)', style: TextStyle(fontSize: 20)),
             const SizedBox(height: 10),
             Wrap(spacing: 10, runSpacing: 10, children: [
-              for (int y = 2026; y >= 2015; y--)
+              // The newest year comes from the phone date.
+              for (int y = DateTime.now().year; y >= 2000; y--)
                 chip('$y', year == y, () => setState(() => year = y)),
             ]),
-            const SizedBox(height: 24),
+            if (year != null && year! < 2008)
+              const Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: Text(
+                    '⚠ পুরনো (বিশেষ করে Japan থেকে আসা) গাড়ি OBD2 scan এ উত্তর নাও দিতে পারে।',
+                    style: TextStyle(color: kYellow, fontSize: 16)),
+              ),
+            const SizedBox(height: 20),
+            TextField(
+              controller: plate,
+              decoration: const InputDecoration(
+                  labelText: 'গাড়ির Number Plate (ইচ্ছা হলে)',
+                  border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
             BigButton(
               year == null ? 'আগে সাল বেছে নিন' : 'পরের ধাপ',
               Icons.arrow_forward,
@@ -740,8 +1125,8 @@ class _FuelYearPageState extends State<FuelYearPage> {
               year == null
                   ? null
                   : () {
-                      app.selectCar(
-                          Car(widget.brand.name, widget.model, fuel, year!));
+                      app.selectCar(Car(widget.brand.name, widget.model, fuel,
+                          year!, plate.text.trim()));
                       Navigator.popUntil(context, (r) => r.isFirst);
                     },
             ),
@@ -762,28 +1147,79 @@ class ScanPage extends StatefulWidget {
 }
 
 class _ScanPageState extends State<ScanPage> {
-  bool busy = false;
+  String? busy; // text shown while working
+
+  void message(String text) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> connect() async {
+    try {
+      final bt = BluetoothSerial.instance;
+      if (!await bt.requestPermissions()) {
+        if (mounted) message('Nearby devices permission Allow করুন');
+        return;
+      }
+      if (!await bt.requestEnable()) return;
+      final devices = await bt.bondedDevices(); // paired devices
+      if (!mounted) return;
+      if (devices.isEmpty) {
+        message('আগে Phone এর Bluetooth setting এ adapter pair করুন');
+        return;
+      }
+      final picked = await showModalBottomSheet<List<String>>(
+        context: context,
+        builder: (c) => SafeArea(
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('আপনার OBD adapter বেছে নিন')),
+            for (final d in devices)
+              ListTile(
+                leading: const Icon(Icons.bluetooth, size: 32),
+                title: Text('${d.name}', style: const TextStyle(fontSize: 20)),
+                subtitle: Text('${d.address}'),
+                onTap: () => Navigator.pop(c, ['${d.name}', '${d.address}']),
+              ),
+          ]),
+        ),
+      );
+      if (picked == null || !mounted) return;
+      setState(() => busy = 'Adapter connect হচ্ছে...');
+      app.useLink(await BluetoothLink.connect(picked[0], picked[1]));
+      if (mounted) message('Connected ✅');
+    } catch (e) {
+      if (mounted) message('Connect হয়নি: $e');
+    } finally {
+      if (mounted) setState(() => busy = null);
+    }
+  }
 
   Future<void> scan() async {
     final car = app.car!;
     final link = app.link!;
-    setState(() => busy = true);
+    setState(() => busy = 'Engine scan হচ্ছে...');
     try {
       final codes = await link.readCodes();
-      await app.addScan('${car.title} [DEMO]', codes);
+      List<String>? pending; // null = could not read
+      try {
+        pending = await link.readPending();
+      } catch (e) {
+        debugPrint('Pending read failed: $e');
+      }
+      await app.addScan(
+          '${car.title}${link.isDemo ? ' [DEMO]' : ''}', codes);
       if (!mounted) return;
-      setState(() => busy = false);
       Navigator.push(
           context,
           MaterialPageRoute(
-              builder: (_) => ResultPage(car, link, List.of(codes))));
+              builder: (_) => ResultPage(car, link, codes, pending)));
     } catch (e) {
-      if (!mounted) return;
-      setState(() => busy = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Scan হয়নি: $e')));
+      if (mounted) message('Scan হয়নি: $e');
+    } finally {
+      if (mounted) setState(() => busy = null);
     }
   }
+
+  void open(Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
   @override
   Widget build(BuildContext context) {
@@ -799,52 +1235,62 @@ class _ScanPageState extends State<ScanPage> {
         ),
       );
     }
+    final link = app.link!;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const DemoBanner(),
+        if (link.isDemo) const DemoBanner(),
         Card(
           child: ListTile(
             leading: const Icon(Icons.directions_car, size: 40),
             title: Text(car.title, style: const TextStyle(fontSize: 18)),
           ),
         ),
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(14),
-            child: Text(
-              'Bluetooth ELM327 (পরের ধাপে যোগ হবে)\n'
-              '1. Adapter গাড়ির OBD2 port এ লাগান\n'
-              '2. Ignition ON করুন\n'
-              '3. Phone এর Bluetooth setting এ OBDII / ELM327 pair করুন\n'
-              '4. PIN: 1234 অথবা 0000',
-              style: TextStyle(fontSize: 16, height: 1.5),
-            ),
+        Card(
+          color: link.isDemo ? null : const Color(0xFF1B5E20),
+          child: ListTile(
+            leading: Icon(
+                link.isDemo
+                    ? Icons.bluetooth_disabled
+                    : Icons.bluetooth_connected,
+                size: 36),
+            title: Text(link.isDemo
+                ? 'Adapter connected নেই'
+                : 'Connected: ${link.name}'),
+            subtitle: Text(link.isDemo
+                ? 'PIN: 1234 অথবা 0000'
+                : 'এখন আসল গাড়ির data আসবে'),
           ),
         ),
         const SizedBox(height: 10),
-        if (busy)
-          const Padding(
-            padding: EdgeInsets.all(30),
-            child: Center(child: CircularProgressIndicator()),
+        if (busy != null)
+          Padding(
+            padding: const EdgeInsets.all(30),
+            child: Column(children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 14),
+              Text(busy!, style: const TextStyle(fontSize: 18)),
+            ]),
           )
         else ...[
+          if (link.isDemo)
+            BigButton('Bluetooth Connect করুন', Icons.bluetooth, kBlue,
+                connect),
           BigButton('SCAN ENGINE করুন', Icons.search, kOrange, scan),
-          BigButton('Live Data দেখুন', Icons.speed, kBlue, () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => LivePage(car, app.link!)));
-          }),
+          if (car.fuel != 'Electric')
+            BigButton('Cylinder Misfire দেখুন', Icons.local_fire_department,
+                const Color(0xFFC62828), () => open(CylinderPage(link))),
+          BigButton('Live Data দেখুন', Icons.speed, const Color(0xFF00838F),
+              () => open(LivePage(car, link))),
           if (car.fuel != 'Petrol')
             BigButton('Hybrid / EV Battery', Icons.battery_charging_full,
-                const Color(0xFF2E7D32), () {
-              Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => HybridPage(car, app.link!)));
-            }),
+                const Color(0xFF2E7D32), () => open(HybridPage(car, link))),
+          if (!link.isDemo)
+            BigButton('Disconnect', Icons.link_off, Colors.blueGrey,
+                app.disconnect),
+          BigButton('Scan করার নিয়ম', Icons.menu_book,
+              const Color(0xFF6A1B9A), () => open(const GuidePage())),
         ],
       ],
     );
@@ -854,17 +1300,78 @@ class _ScanPageState extends State<ScanPage> {
 // -------------------------------------------------------------
 // STEP 6: result, Bengali meaning, clear code
 // -------------------------------------------------------------
+// System check list: name and code ranges.
+const Map<String, List<List<String>>> systems = {
+  'Misfire / Ignition': [['P0300', 'P0320'], ['P0350', 'P0362']],
+  'Fuel / Air / Injector': [['P0100', 'P0109'], ['P0171', 'P0175'], ['P0200', 'P0212']],
+  'Engine Temperature': [['P0115', 'P0119'], ['P0125', 'P0128']],
+  'Air Temp / Throttle / Idle': [['P0110', 'P0114'], ['P0120', 'P0124'], ['P0505', 'P0507']],
+  'O2 Sensor': [['P0130', 'P0167']],
+  'Cam / Crank / VVT': [['P0010', 'P0029'], ['P0335', 'P0349']],
+  'EGR': [['P0400', 'P0409']],
+  'Catalytic Converter': [['P0420', 'P0439']],
+  'EVAP (তেলের গ্যাস)': [['P0440', 'P0459']],
+  'Battery / Charging': [['P0560', 'P0563']],
+  'Transmission / Gear': [['P0700', 'P0999']],
+  'Hybrid / EV System': [['P0A00', 'P0AFF'], ['P3000', 'P3FFF']],
+};
+
+bool inRanges(String code, List<List<String>> ranges) => ranges
+    .any((r) => code.compareTo(r[0]) >= 0 && code.compareTo(r[1]) <= 0);
+
+// Red = saved code, Yellow = pending code, Green = no code reported.
+List<Widget> systemList(String fuel, List<String> saved, List<String> pending) {
+  Widget row(String name, List<String> bad, List<String> wait) {
+    var icon = const Icon(Icons.check_circle, color: Colors.green, size: 30);
+    var text = 'কোনো code নেই';
+    if (wait.isNotEmpty) {
+      icon = const Icon(Icons.error, color: kYellow, size: 30);
+      text = 'Pending: ${wait.join(", ")}';
+    }
+    if (bad.isNotEmpty) {
+      icon = const Icon(Icons.cancel, color: Colors.red, size: 30);
+      text = bad.join(', ');
+    }
+    return Card(
+      child: ListTile(leading: icon, title: Text(name), subtitle: Text(text)),
+    );
+  }
+
+  final rows = <Widget>[];
+  systems.forEach((name, ranges) {
+    final bad = saved.where((c) => inRanges(c, ranges)).toList();
+    final wait = pending.where((c) => inRanges(c, ranges)).toList();
+    // Do not show parts the car does not have, unless there is a code.
+    final hide = (name == 'Hybrid / EV System' && fuel == 'Petrol') ||
+        (fuel == 'Electric' &&
+            name != 'Hybrid / EV System' &&
+            name != 'Battery / Charging');
+    if (!hide || bad.isNotEmpty || wait.isNotEmpty) {
+      rows.add(row(name, bad, wait));
+    }
+  });
+  bool other(String c) => !systems.values.any((r) => inRanges(c, r));
+  final bad = saved.where(other).toList();
+  final wait = pending.where(other).toList();
+  if (bad.isNotEmpty || wait.isNotEmpty) {
+    rows.add(row('অন্যান্য', bad, wait));
+  }
+  return rows;
+}
+
 class ResultPage extends StatefulWidget {
   final Car car;
   final ObdLink link;
   final List<String> codes;
-  const ResultPage(this.car, this.link, this.codes, {super.key});
+  final List<String>? pending;
+  const ResultPage(this.car, this.link, this.codes, this.pending, {super.key});
   @override
   State<ResultPage> createState() => _ResultPageState();
 }
 
 class _ResultPageState extends State<ResultPage> {
   late List<String> codes = widget.codes;
+  late List<String>? pending = widget.pending;
   bool busy = false;
 
   Future<void> clear() async {
@@ -891,9 +1398,16 @@ class _ResultPageState extends State<ResultPage> {
     try {
       await widget.link.clearCodes();
       final left = await widget.link.readCodes(); // check again
+      List<String>? leftPending;
+      try {
+        leftPending = await widget.link.readPending();
+      } catch (e) {
+        debugPrint('Pending read failed: $e');
+      }
       if (!mounted) return;
       setState(() {
         codes = left;
+        pending = leftPending;
         busy = false;
       });
     } catch (e) {
@@ -904,6 +1418,46 @@ class _ResultPageState extends State<ResultPage> {
     }
   }
 
+  // Report text for WhatsApp / SMS.
+  Future<void> copyReport() async {
+    final b = StringBuffer('RS AUTO SCAN ${app.garage}\n${widget.car.title}\n');
+    if (widget.link.isDemo) b.writeln('DEMO - আসল data না');
+    if (codes.isEmpty) b.writeln('কোনো saved code নেই');
+    for (final c in codes) {
+      b.writeln('$c: ${meaningOf(c)}');
+    }
+    for (final c in pending ?? <String>[]) {
+      b.writeln('Pending $c: ${meaningOf(c)}');
+    }
+    await Clipboard.setData(ClipboardData(text: b.toString()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Report copy হয়েছে')));
+  }
+
+  Widget codeCard(String c, Color color, String tag) {
+    return Card(
+      color: color,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(tag, style: const TextStyle(color: Colors.white70)),
+            Text(c,
+                style: const TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.bold,
+                    color: kYellow)),
+            const SizedBox(height: 6),
+            Text(meaningOf(c),
+                style: const TextStyle(fontSize: 17, height: 1.4)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -912,7 +1466,7 @@ class _ResultPageState extends State<ResultPage> {
         child: ListView(
           padding: const EdgeInsets.all(14),
           children: [
-            const DemoBanner(),
+            if (widget.link.isDemo) const DemoBanner(),
             Text(widget.car.title, style: const TextStyle(fontSize: 18)),
             const SizedBox(height: 10),
             if (codes.isEmpty)
@@ -920,31 +1474,28 @@ class _ResultPageState extends State<ResultPage> {
                 color: Color(0xFF1B5E20),
                 child: Padding(
                   padding: EdgeInsets.all(24),
-                  child: Text('কোনো fault code পাওয়া যায়নি ✅',
+                  child: Text('Engine এ কোনো saved code নেই ✅',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 20)),
                 ),
-              ),
+              )
+            else
+              Text('${codes.length}টা সমস্যা পাওয়া গেছে',
+                  style: const TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.bold)),
             for (final c in codes)
-              Card(
-                color: const Color(0xFF4A1C1C),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(c,
-                          style: const TextStyle(
-                              fontSize: 30,
-                              fontWeight: FontWeight.bold,
-                              color: kYellow)),
-                      const SizedBox(height: 6),
-                      Text(meaningOf(c),
-                          style: const TextStyle(fontSize: 17, height: 1.4)),
-                    ],
-                  ),
-                ),
-              ),
+              codeCard(c, const Color(0xFF5D1F1F), 'Saved code'),
+            for (final c in pending ?? <String>[])
+              codeCard(c, const Color(0xFF5A4300),
+                  'Pending code (নতুন, এখনো save হয়নি)'),
+            if (pending == null) const Text('Pending code পড়া যায়নি'),
+            const SizedBox(height: 14),
+            const Text('System Check List',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            const Text(
+                '✅ মানে গাড়ি কোনো code দেয়নি। Part ১০০% ভালো তার guarantee না।'),
+            ...systemList(widget.car.fuel, codes, pending ?? <String>[]),
+            BigButton('Report Copy করুন', Icons.copy, kBlue, copyReport),
             const SizedBox(height: 10),
             if (busy)
               const Center(child: CircularProgressIndicator())
@@ -974,6 +1525,7 @@ class LiveReader extends StatefulWidget {
 class _LiveReaderState extends State<LiveReader> {
   Timer? timer;
   LiveData? data;
+  String? error;
   bool reading = false;
 
   @override
@@ -988,9 +1540,20 @@ class _LiveReaderState extends State<LiveReader> {
     reading = true;
     try {
       final d = await widget.link.readLive();
-      if (mounted) setState(() => data = d);
+      if (mounted) {
+        setState(() {
+          data = d;
+          error = null;
+        });
+      }
     } catch (e) {
-      debugPrint('Live data error: $e');
+      // Do not keep showing old numbers after an error.
+      if (mounted) {
+        setState(() {
+          data = null;
+          error = 'Data আসছে না: $e';
+        });
+      }
     }
     reading = false;
   }
@@ -1004,6 +1567,7 @@ class _LiveReaderState extends State<LiveReader> {
   @override
   Widget build(BuildContext context) {
     final d = data;
+    if (error != null) return Center(child: Text(error!));
     if (d == null) return const Center(child: CircularProgressIndicator());
     return widget.builder(d);
   }
@@ -1043,13 +1607,29 @@ class LivePage extends StatelessWidget {
           (d) => ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              const DemoBanner(),
-              valueCard('RPM', '${d.rpm}', 'rpm', const Color(0xFF0D47A1)),
-              valueCard('Coolant Temp', '${d.coolant}', '°C',
+              if (link.isDemo) const DemoBanner(),
+              valueCard('RPM', show(d.rpm), 'rpm', const Color(0xFF0D47A1)),
+              valueCard('Coolant Temp', show(d.coolant), '°C',
                   const Color(0xFFB23C00)),
-              valueCard('Speed', '${d.speed}', 'km/h', const Color(0xFF1B5E20)),
-              valueCard('Battery Voltage', d.voltage.toStringAsFixed(1), 'V',
+              valueCard('Speed', show(d.speed), 'km/h', const Color(0xFF1B5E20)),
+              valueCard('Battery Voltage', show(d.voltage, 1), 'V',
                   const Color(0xFF4A148C)),
+              valueCard('Engine Load', show(d.load), '%',
+                  const Color(0xFF37474F)),
+              valueCard('Intake Air Temp', show(d.intake), '°C',
+                  const Color(0xFF5D4037)),
+              valueCard('Throttle', show(d.throttle), '%',
+                  const Color(0xFF00695C)),
+              valueCard('Short Fuel Trim', show(d.shortTrim, 1), '%',
+                  const Color(0xFF283593)),
+              valueCard('Long Fuel Trim', show(d.longTrim, 1), '%',
+                  const Color(0xFF283593)),
+              valueCard('Ignition Timing', show(d.timing, 1), '°',
+                  const Color(0xFF6D4C00)),
+              valueCard('MAF Air Flow', show(d.maf, 1), 'g/s',
+                  const Color(0xFF004D40)),
+              valueCard('MAP Pressure', show(d.map), 'kPa',
+                  const Color(0xFF004D40)),
             ],
           ),
         ),
@@ -1057,6 +1637,10 @@ class LivePage extends StatelessWidget {
     );
   }
 }
+
+// Shows a dash when the car gives no value.
+String show(num? v, [int digits = 0]) =>
+    v == null ? '—' : v.toStringAsFixed(digits);
 
 class HybridPage extends StatelessWidget {
   final Car car;
@@ -1073,7 +1657,13 @@ class HybridPage extends StatelessWidget {
           (d) => ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              const DemoBanner(),
+              if (link.isDemo) const DemoBanner(),
+              if (!link.isDemo)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text(
+                      'HV Voltage ও Temp সাধারণ OBD2 তে পাওয়া যায় না। Battery % সব গাড়ি দেয় না।'),
+                ),
               const Card(
                 color: Color(0xFF8B0000),
                 child: Padding(
@@ -1083,15 +1673,16 @@ class HybridPage extends StatelessWidget {
                       style: TextStyle(fontSize: 17)),
                 ),
               ),
-              valueCard('HV Battery Voltage', d.hvVoltage.toStringAsFixed(1),
-                  'V', const Color(0xFF4A148C)),
-              valueCard('Battery Temp', d.hvTemp.toStringAsFixed(1), '°C',
+              valueCard('HV Battery Voltage', show(d.hvVoltage, 1), 'V',
+                  const Color(0xFF4A148C)),
+              valueCard('Battery Temp', show(d.hvTemp, 1), '°C',
                   const Color(0xFFB23C00)),
-              valueCard('Battery %', d.hvPercent.toStringAsFixed(0), '%',
+              valueCard('Battery %', show(d.hvPercent), '%',
                   const Color(0xFF1B5E20)),
               const SizedBox(height: 8),
-              LinearProgressIndicator(
-                  value: d.hvPercent / 100, minHeight: 18),
+              if (d.hvPercent != null)
+                LinearProgressIndicator(
+                    value: d.hvPercent! / 100, minHeight: 18),
             ],
           ),
         ),
@@ -1171,10 +1762,132 @@ class _ProfilePageState extends State<ProfilePage> {
           ScaffoldMessenger.of(context)
               .showSnackBar(const SnackBar(content: Text('Save হয়েছে')));
         }),
+        BigButton('Online Update নিন', Icons.system_update, kOrange, () async {
+          final ok = await downloadUpdate();
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(ok ? 'Update হয়েছে' : 'এখন কোনো update পাওয়া যায়নি')));
+        }),
+        BigButton('Scan করার নিয়ম', Icons.menu_book, const Color(0xFF6A1B9A), () {
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const GuidePage()));
+        }),
         const SizedBox(height: 10),
-        const Text('RS Auto Scan v0.1 (Demo)\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v2\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// GUIDE
+// -------------------------------------------------------------
+class GuidePage extends StatelessWidget {
+  const GuidePage({super.key});
+
+  static const steps = [
+    'গাড়ি Park (P) করুন, hand brake দিন।',
+    'Driver পাশে steering এর নিচে OBD2 port এ ELM327 লাগান।',
+    'Ignition ON করুন। Hybrid হলে READY না করলেও চলে।',
+    'Phone Bluetooth setting এ adapter pair করুন (PIN 1234 / 0000)।',
+    'App এ Brand, Model, সাল বেছে নিন।',
+    'Bluetooth Connect করুন, তারপর SCAN ENGINE চাপুন।',
+    'Code লিখে রাখুন বা Report Copy করুন।',
+    'আগে সমস্যা মেরামত করুন, তারপর Code মুছুন।',
+    'আবার Scan করে নিশ্চিত হোন। শেষে adapter খুলে রাখুন।',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Scan করার নিয়ম')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          for (int i = 0; i < steps.length; i++)
+            Card(
+              child: ListTile(
+                leading: CircleAvatar(
+                    backgroundColor: kOrange, child: Text('${i + 1}')),
+                title: Text(steps[i], style: const TextStyle(fontSize: 18)),
+              ),
+            ),
+          const Padding(
+            padding: EdgeInsets.all(10),
+            child: Text(
+                'এই app শুধু Engine/Powertrain OBD2 পড়ে। ABS, Airbag পড়ে না।'),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// CYLINDER MISFIRE
+// -------------------------------------------------------------
+class CylinderPage extends StatefulWidget {
+  final ObdLink link;
+  const CylinderPage(this.link, {super.key});
+  @override
+  State<CylinderPage> createState() => _CylinderPageState();
+}
+
+class _CylinderPageState extends State<CylinderPage> {
+  late Future<List<Cylinder>> result = widget.link.readMisfire();
+
+  Widget card(Cylinder c) {
+    final bad = (c.now ?? 0) > 0 || (c.average ?? 0) > 0;
+    return Card(
+      color: bad ? const Color(0xFF5D1F1F) : const Color(0xFF1B5E20),
+      child: ListTile(
+        leading: Icon(bad ? Icons.cancel : Icons.check_circle,
+            size: 40, color: Colors.white),
+        title: Text('Cylinder ${c.number}',
+            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+        subtitle: Text(
+            'এইবার মিসফায়ার: ${c.now ?? "—"}\nআগের গড়: ${c.average ?? "—"}',
+            style: const TextStyle(fontSize: 17)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Cylinder Misfire')),
+      body: SafeArea(
+        child: FutureBuilder<List<Cylinder>>(
+          future: result,
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final list = snap.data ?? <Cylinder>[];
+            return ListView(padding: const EdgeInsets.all(14), children: [
+              if (widget.link.isDemo) const DemoBanner(),
+              const Text('ইঞ্জিন চালু রেখে দেখুন, তারপর আবার পড়ুন।',
+                  style: TextStyle(fontSize: 16)),
+              if (snap.hasError)
+                Text('পড়া যায়নি: ${snap.error}')
+              else if (list.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Text(
+                        'এই গাড়ি cylinder এর data দেয়নি। এর মানে cylinder ভালো, তা না।'),
+                  ),
+                ),
+              for (final c in list) card(c),
+              BigButton('আবার পড়ুন', Icons.refresh, kBlue, () {
+                setState(() {
+                  result = widget.link.readMisfire();
+                });
+              }),
+            ]);
+          },
+        ),
+      ),
     );
   }
 }
