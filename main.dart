@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 5 Final
+// RS AUTO SCAN - Version 6
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -152,6 +152,7 @@ const String updateUrl =
     'https://raw.githubusercontent.com/omg218063-web/rs-auto-scan/main/data.json';
 Map<String, String> extraCodes = {};
 Map<String, List<String>> extraModels = {};
+List<String> realSales = []; // only real sales, typed by admin
 
 void applyExtra(String text) {
   final j = jsonDecode(text) as Map<String, dynamic>;
@@ -159,6 +160,7 @@ void applyExtra(String text) {
   final models = (j['models'] as Map<String, dynamic>? ?? {})
       .map((k, v) => MapEntry(k, List<String>.from(v)));
   extraCodes = codes;
+  realSales = List<String>.from(j['sales'] ?? []);
   extraModels = models;
 }
 
@@ -806,7 +808,7 @@ class _MainShellState extends State<MainShell> {
               BottomNavigationBarItem(
                   icon: Icon(Icons.history), label: 'History'),
               BottomNavigationBarItem(
-                  icon: Icon(Icons.person), label: 'Profile'),
+                  icon: Icon(Icons.person), label: 'My Account'),
             ],
           ),
         );
@@ -1596,12 +1598,16 @@ class _ResultPageState extends State<ResultPage> {
   Widget codeCard(String c, Color color, String tag) {
     return Card(
       color: color,
-      child: Padding(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => openDetail(context, c),
+        child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tag, style: const TextStyle(color: Colors.white70)),
+            Text('$tag - চাপুন, বিস্তারিত দেখুন',
+                style: const TextStyle(color: Colors.white70)),
             Text(c,
                 style: const TextStyle(
                     fontSize: 30,
@@ -1611,6 +1617,7 @@ class _ResultPageState extends State<ResultPage> {
             Text(meaningOf(c),
                 style: const TextStyle(fontSize: 17, height: 1.4)),
           ],
+        ),
         ),
       ),
     );
@@ -1899,6 +1906,36 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   final box = TextEditingController(text: app.garage);
 
+  void openPage(Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  Widget accountBox(
+      String title, IconData icon, Color color, VoidCallback onTap) {
+    return Expanded(
+      child: Material(
+        color: color,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: SizedBox(
+            height: 120,
+            child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 40),
+                  const SizedBox(height: 8),
+                  Text(title,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     box.dispose();
@@ -1934,7 +1971,25 @@ class _ProfilePageState extends State<ProfilePage> {
               MaterialPageRoute(builder: (_) => const GuidePage()));
         }),
         const SizedBox(height: 10),
-        const Text('RS Auto Scan v5 Final\nDhaka, Bangladesh',
+        Row(children: [
+          accountBox('My Activation Status', Icons.verified_user,
+              const Color(0xFF2E7D32), () {
+            showMessage(context, 'Activation এখনো চালু হয়নি');
+          }),
+          const SizedBox(width: 10),
+          accountBox('Customer Care', Icons.support_agent, kBlue,
+              () => openPage(const CarePage())),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          accountBox('My Scans History', Icons.history,
+              const Color(0xFF6A1B9A), () => app.openTab(2)),
+          const SizedBox(width: 10),
+          accountBox('Demo / Offers', Icons.local_offer,
+              const Color(0xFFE65100), () => openPage(const OffersPage())),
+        ]),
+        const SizedBox(height: 14),
+        const Text('RS Auto Scan v6\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -2053,14 +2108,17 @@ Future<bool> connectAdapter(BuildContext context, VoidCallback onStart) async {
     final devices = await bt.bondedDevices(); // paired devices
     if (!context.mounted) return false;
     if (devices.isEmpty) {
-      message('আগে Phone এর Bluetooth setting এ adapter pair করুন');
+      message('Bluetooth Adapter লাগবে - আগে Phone এর Bluetooth setting এ pair করুন');
       return false;
     }
     final picked = await showModalBottomSheet<List<String>>(
       context: context,
       builder: (c) => SafeArea(
         child: ListView(shrinkWrap: true, children: [
-          const ListTile(title: Text('আপনার OBD adapter বেছে নিন')),
+          const ListTile(
+              title: Text('আপনার OBD adapter বেছে নিন'),
+              subtitle: Text(
+                  'List এ না থাকলে: Bluetooth Adapter লাগবে (WiFi চলবে না)')),
           for (final d in devices)
             ListTile(
               leading: const Icon(Icons.bluetooth, size: 32),
@@ -2091,14 +2149,23 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage>
     with SingleTickerProviderStateMixin {
-  late final AnimationController pulse =
-      AnimationController(vsync: this, duration: const Duration(seconds: 1))
-        ..repeat(reverse: true);
+  late final AnimationController anim =
+      AnimationController(vsync: this, duration: const Duration(seconds: 10))
+        ..repeat();
   bool busy = false;
+
+  // RS changes color every 2 seconds.
+  static const rsColors = [
+    Colors.blue,
+    Colors.green,
+    Colors.red,
+    Colors.yellow,
+    Colors.purple,
+  ];
 
   @override
   void dispose() {
-    pulse.dispose();
+    anim.dispose();
     super.dispose();
   }
 
@@ -2120,46 +2187,80 @@ class _ConnectPageState extends State<ConnectPage>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Bluetooth Connect')),
-      body: SafeArea(
-        child: ListView(padding: const EdgeInsets.all(18), children: [
-          Text(app.car?.title ?? '',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 20)),
-          SizedBox(
-            height: 190,
-            child: Center(
+      body: Stack(fit: StackFit.expand, children: [
+        // Your photo. If it is not added yet, a dark color is shown.
+        Image.asset('assets/connect_bg.jpg',
+            fit: BoxFit.cover,
+            errorBuilder: (c, e, st) => Container(color: kDark)),
+        Container(color: const Color(0x88000000)),
+        AnimatedBuilder(
+          animation: anim,
+          builder: (context, _) =>
+              CustomPaint(painter: ElectricPainter(anim.value)),
+        ),
+        SafeArea(
+          child: ListView(padding: const EdgeInsets.all(18), children: [
+            Center(
               child: AnimatedBuilder(
-                animation: pulse,
-                builder: (context, _) => Container(
-                  width: 110 + pulse.value * 55,
-                  height: 110 + pulse.value * 55,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Color.lerp(kBlue, const Color(0xFF00BCD4),
-                        pulse.value),
-                  ),
-                  child: const Icon(Icons.bluetooth_searching,
-                      size: 70, color: Colors.white),
-                ),
+                animation: anim,
+                builder: (context, _) {
+                  final color = rsColors[(anim.value * 5).floor() % 5];
+                  return Text('RS',
+                      style: TextStyle(
+                          fontSize: 90,
+                          fontWeight: FontWeight.w900,
+                          fontStyle: FontStyle.italic,
+                          color: color,
+                          shadows: [Shadow(color: color, blurRadius: 24)]));
+                },
               ),
             ),
-          ),
-          const Text(
-              '১. Adapter গাড়িতে লাগান\n২. Ignition ON করুন\n৩. Phone এ adapter pair করুন (1234 / 0000)',
-              style: TextStyle(fontSize: 18, height: 1.7)),
-          const SizedBox(height: 12),
-          if (busy)
-            const Center(child: CircularProgressIndicator())
-          else ...[
-            BigButton('Bluetooth Connect করুন', Icons.bluetooth, kBlue,
-                connect),
-            BigButton('Demo দিয়ে দেখুন', Icons.play_arrow, Colors.blueGrey,
-                done),
-          ],
-        ]),
-      ),
+            Text(app.car?.title ?? '',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 20)),
+            const SizedBox(height: 90),
+            if (busy)
+              const Center(child: CircularProgressIndicator())
+            else ...[
+              BigButton('CONNECT করুন', Icons.bluetooth, kBlue, connect),
+              BigButton(
+                  'Demo দিয়ে দেখুন', Icons.play_arrow, Colors.blueGrey, done),
+            ],
+            const SizedBox(height: 14),
+            infoBox(
+                'ELM327 V1.5 Bluetooth (Classic) লাগবে। WiFi বা BLE adapter চলবে না।\n১. Adapter গাড়িতে লাগান\n২. Ignition ON করুন\n৩. Phone এ pair করুন (1234 / 0000)',
+                const Color(0xCC111D33)),
+          ]),
+        ),
+      ]),
     );
   }
+}
+
+// Moving blue electric lines.
+class ElectricPainter extends CustomPainter {
+  final double t;
+  ElectricPainter(this.t);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final line = Paint()
+      ..color = const Color(0x552196F3)
+      ..strokeWidth = 2;
+    final glow = Paint()..color = const Color(0x6600E5FF);
+    final dot = Paint()..color = const Color(0xFFB3F5FF);
+    for (int i = 0; i < 6; i++) {
+      final y = size.height * (0.1 + i * 0.16);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), line);
+      var x = ((t * 4 + i * 0.37) % 1) * size.width;
+      if (i.isOdd) x = size.width - x;
+      canvas.drawCircle(Offset(x, y), 10, glow);
+      canvas.drawCircle(Offset(x, y), 4, dot);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant ElectricPainter old) => old.t != t;
 }
 
 // -------------------------------------------------------------
@@ -2231,6 +2332,7 @@ class _ScanAnimationPageState extends State<ScanAnimationPage> {
         title: Text(c,
             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
         subtitle: Text(meaningOf(c)),
+        onTap: () => openDetail(context, c),
       ),
     );
   }
@@ -2595,9 +2697,12 @@ class _AbsPageState extends State<AbsPage> {
               });
             }),
           for (final c in codes)
-            infoBox(
-                '❌ $c\n${absBn[c] ?? "এই code এর অর্থ app এ নেই। Service manual দেখুন।"}',
-                const Color(0xFF5D1F1F)),
+            InkWell(
+              onTap: () => openDetail(context, c),
+              child: infoBox(
+                  '❌ $c\n${absBn[c] ?? "এই code এর অর্থ app এ নেই। Service manual দেখুন।"}',
+                  const Color(0xFF5D1F1F)),
+            ),
           if (codes.isNotEmpty)
             BigButton('ABS Code Save করুন', Icons.save, red,
                 () => saveEntry(
@@ -2735,3 +2840,272 @@ class _CvtReaderState extends State<CvtReader> {
     ]);
   }
 }
+
+// -------------------------------------------------------------
+// FAULT CODE DETAILS
+// -------------------------------------------------------------
+class Fault {
+  final String problem, why, cost, risk;
+  final List<String> fix; // check and change in this order
+  const Fault(this.problem, this.why, this.fix, this.cost, this.risk);
+}
+
+const Fault misfire = Fault(
+    'ইঞ্জিনের সিলিন্ডারে ঠিকমতো আগুন ধরছে না (Misfire)।',
+    'খারাপ Spark Plug, Ignition Coil বা Injector, অথবা কম Compression।',
+    ['Spark Plug চেক / বদল', 'Coil অন্য cylinder এ লাগিয়ে test, খারাপ হলে বদল', 'Injector চেক, তারপর Compression test'],
+    'কম থেকে মাঝারি',
+    'তেল বেশি খাবে, গাড়ি কাঁপবে, Catalytic Converter নষ্ট হতে পারে।');
+
+const Fault coolantSensor = Fault(
+    'Coolant Temperature এর সিগনাল ঠিক নেই।',
+    'সেন্সর খারাপ, তার ছেঁড়া / শর্ট, অথবা কানেক্টরে জং।',
+    ['Coolant level ও তার / কানেক্টর চেক', 'সেন্সরের resistance মাপুন', 'খারাপ হলে সেন্সর বদল'],
+    'কম',
+    'Fan ভুল সময়ে চলতে পারে, ইঞ্জিন overheat হতে পারে।');
+
+const Map<String, Fault> faults = {
+  'P0300': misfire,
+  'P0301': misfire,
+  'P0302': misfire,
+  'P0303': misfire,
+  'P0304': misfire,
+  'P0115': coolantSensor,
+  'P0117': coolantSensor,
+  'P0118': coolantSensor,
+  'P0128': Fault('ইঞ্জিন সময়মতো গরম হচ্ছে না।', 'Thermostat খোলা আটকে আছে অথবা coolant কম।',
+      ['Coolant level চেক', 'সেন্সর reading মেলান', 'Thermostat বদল'], 'কম থেকে মাঝারি', 'তেল বেশি খাবে, ইঞ্জিনের ক্ষয় বাড়বে।'),
+  'P0171': Fault('ইঞ্জিনে বাতাস বেশি, তেল কম (Lean)।', 'Air লিক, ময়লা MAF, দুর্বল Fuel Pump।',
+      ['Vacuum hose ও intake লিক চেক', 'MAF সেন্সর পরিষ্কার', 'Fuel pressure মাপুন'], 'কম থেকে মাঝারি', 'Pickup কমবে, misfire ও overheat হতে পারে।'),
+  'P0172': Fault('ইঞ্জিনে তেল বেশি যাচ্ছে (Rich)।', 'Injector লিক, MAF / O2 সেন্সর ভুল reading।',
+      ['Air filter চেক', 'MAF ও O2 reading দেখুন', 'Injector লিক test'], 'কম থেকে মাঝারি', 'তেল খরচ বাড়বে, Catalytic Converter নষ্ট হতে পারে।'),
+  'P0420': Fault('Catalytic Converter ঠিকমতো গ্যাস পরিষ্কার করছে না।', 'Converter পুরনো, Exhaust লিক, বা O2 সেন্সর দুর্বল।',
+      ['Misfire code থাকলে আগে ঠিক করুন', 'Exhaust লিক ও O2 সেন্সর চেক', 'সব ঠিক থাকলে Converter বদল'], 'বেশি', 'ধোঁয়া / দূষণ বাড়বে, fitness test এ সমস্যা হতে পারে।'),
+  'P0335': Fault('Crankshaft সেন্সর সিগনাল নেই বা ভুল।', 'সেন্সর, তার বা sensor ring এর সমস্যা।',
+      ['তার ও কানেক্টর চেক', 'সেন্সর চেক / বদল', 'Sensor ring / timing দেখুন'], 'কম থেকে মাঝারি', 'গাড়ি start নাও হতে পারে বা চলতে চলতে বন্ধ হতে পারে।'),
+  'P0562': Fault('গাড়ির ভোল্টেজ কম।', 'দুর্বল Battery, Alternator বা ঢিলা terminal / ground।',
+      ['Terminal ও ground চেক', 'Battery test', 'Alternator charging voltage মাপুন'], 'কম থেকে মাঝারি', 'গাড়ি start হবে না, অন্য module এ ভুল code আসবে।'),
+  'P0A80': Fault('Hybrid Battery প্যাক দুর্বল / খারাপ।', 'পুরনো cell, block voltage সমান না, গরমে ক্ষতি।',
+      ['Block voltage ও অন্য sub-code দেখুন', 'Battery cooling fan ও filter, bus bar চেক', 'Module repair অথবা প্যাক বদল (HV expert দিয়ে)'], 'বেশি', 'তেল অনেক বেশি খাবে, গাড়ি limp mode বা বন্ধ হতে পারে।'),
+  'P0AA6': Fault('High Voltage ইনসুলেশন লিক। বিপদজনক!', 'HV তার, motor, inverter বা battery তে পানি / insulation নষ্ট।',
+      ['গাড়িতে হাত দেবেন না, HV expert ডাকুন', 'Expert দিয়ে insulation test', 'লিক হওয়া part বদল'], 'বেশি', 'Electric shock ও আগুনের ঝুঁকি।'),
+  'P0841': Fault('Transmission fluid pressure সেন্সরের reading ঠিক নেই।', 'Oil কম / নষ্ট, সেন্সর বা তার, valve body সমস্যা।',
+      ['CVT oil level ও অবস্থা চেক', 'তার ও কানেক্টর চেক', 'সেন্সর / valve body পরীক্ষা'], 'মাঝারি থেকে বেশি', 'Gear slip, gearbox নষ্ট হতে পারে।'),
+  'C1241': Fault('ABS module এ voltage সমস্যা (Toyota / Lexus)। Brake oil এর code না।', 'দুর্বল Battery, Alternator বা খারাপ ground।',
+      ['Battery ও terminal চেক', 'Charging voltage মাপুন', 'ABS ground ও fuse চেক'], 'কম থেকে মাঝারি', 'ABS কাজ নাও করতে পারে।'),
+  'C1401': Fault('সামনের ডান চাকার Speed Sensor সমস্যা (Toyota / Lexus)।', 'সেন্সরে ময়লা, তার ছেঁড়া বা rotor নষ্ট।',
+      ['চাকা খুলে তার ও সেন্সর দেখুন', 'সেন্সর ও rotor পরিষ্কার', 'খারাপ হলে সেন্সর বদল'], 'কম থেকে মাঝারি', 'ABS কাজ নাও করতে পারে।'),
+};
+
+void openDetail(BuildContext context, String code) => Navigator.push(
+    context, MaterialPageRoute(builder: (_) => DetailPage(code)));
+
+class DetailPage extends StatelessWidget {
+  final String code;
+  const DetailPage(this.code, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final f = faults[code];
+    return Scaffold(
+      appBar: AppBar(title: Text(code)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          if (f == null) ...[
+            infoBox(absBn[code] ?? meaningOf(code), const Color(0xFF37474F)),
+            infoBox('এই code এর বিস্তারিত এখনো app এ নেই।',
+                const Color(0xFF5A4300)),
+          ] else ...[
+            heading('সমস্যা কি'),
+            infoBox(f.problem, const Color(0xFF5D1F1F)),
+            heading('কেন হইছে (সম্ভাব্য কারণ)'),
+            infoBox(f.why, const Color(0xFF37474F)),
+            heading('কি কি চেক / চেঞ্জ করতে হবে'),
+            for (int i = 0; i < f.fix.length; i++)
+              stepCard(i + 1, f.fix[i], kBlue),
+            heading('খরচ কেমন'),
+            infoBox('${f.cost} (আন্দাজ, দাম গাড়ি ও দোকান ভেদে আলাদা)',
+                const Color(0xFF37474F)),
+            heading('না করলে কি হবে'),
+            infoBox(f.risk, const Color(0xFF5A4300)),
+          ],
+          BigButton('Customer Care এ জিজ্ঞাসা করুন', Icons.support_agent, kBlue,
+              () {
+            Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => CarePage(question: code)));
+          }),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// CUSTOMER CARE (digital helper first, then admin)
+// -------------------------------------------------------------
+const String adminPhone = ''; // put the admin WhatsApp number here
+
+class CarePage extends StatefulWidget {
+  final String question;
+  const CarePage({this.question = '', super.key});
+  @override
+  State<CarePage> createState() => _CarePageState();
+}
+
+class _CarePageState extends State<CarePage> {
+  late final box = TextEditingController(text: widget.question);
+  List<Map<String, dynamic>> chat = [];
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final text = await Store.read('chat');
+      if (text == null || !mounted) return;
+      setState(() => chat = List<Map<String, dynamic>>.from(jsonDecode(text)));
+    } catch (e) {
+      debugPrint('Chat load failed: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    box.dispose();
+    super.dispose();
+  }
+
+  // Answers from the codes inside the app. null = cannot answer.
+  String? helper(String text) {
+    final answers = <String>[];
+    for (final m
+        in RegExp(r'[PCBU][0-9][0-9A-F]{3}').allMatches(text.toUpperCase())) {
+      final c = m.group(0)!;
+      final f = faults[c];
+      final simple = extraCodes[c] ?? dtcBn[c] ?? absBn[c];
+      if (f != null) {
+        answers.add('$c: ${f.problem}\nকারণ: ${f.why}\nকরণীয়: ${f.fix.join(", ")}');
+      } else if (simple != null) {
+        answers.add('$c: $simple');
+      }
+    }
+    return answers.isEmpty ? null : answers.join('\n\n');
+  }
+
+  Future<void> send() async {
+    final text = box.text.trim();
+    if (text.isEmpty) return;
+    final reply = helper(text);
+    setState(() {
+      chat.add({'me': true, 'text': text});
+      chat.add({
+        'me': false,
+        'text': reply ??
+            'এটার উত্তর আমার জানা নেই। নিচের "Admin কে পাঠান" চাপুন।'
+      });
+      if (chat.length > 40) chat = chat.sublist(chat.length - 40);
+      box.clear();
+    });
+    await Store.write('chat', jsonEncode(chat));
+  }
+
+  Future<void> toAdmin() async {
+    final mine = chat.where((m) => m['me'] == true).toList();
+    if (mine.isEmpty) {
+      showMessage(context, 'আগে প্রশ্ন লিখুন');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(
+        text:
+            'RS Auto Scan প্রশ্ন\n${app.garage}\n${app.car?.title ?? ''}\n${mine.last['text']}'));
+    if (mounted) {
+      showMessage(context,
+          'Copy হয়েছে। Admin এর WhatsApp $adminPhone এ Paste করুন, ছবি সাথে দিন।');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Customer Care')),
+      body: SafeArea(
+        child: Column(children: [
+          Expanded(
+            child: ListView(padding: const EdgeInsets.all(12), children: [
+              infoBox('Digital Helper: code লিখুন, যেমন P0301',
+                  const Color(0xFF37474F)),
+              for (final m in chat)
+                Align(
+                  alignment: m['me'] == true
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: infoBox('${m['text']}',
+                      m['me'] == true ? kBlue : const Color(0xFF263859)),
+                ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              Expanded(
+                child: TextField(
+                    controller: box,
+                    decoration: const InputDecoration(
+                        hintText: 'প্রশ্ন লিখুন',
+                        border: OutlineInputBorder())),
+              ),
+              IconButton(
+                  onPressed: send, icon: const Icon(Icons.send, size: 32)),
+            ]),
+          ),
+          TextButton.icon(
+              onPressed: toAdmin,
+              icon: const Icon(Icons.forward_to_inbox),
+              label: const Text('Admin কে পাঠান')),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// DEMO and OFFERS (real sales only)
+// -------------------------------------------------------------
+class OffersPage extends StatelessWidget {
+  const OffersPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Demo / Offers')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          heading('আমাদের দাম'),
+          infoBox('App + Adapter - ৪০০০ টাকা', const Color(0xFF1B5E20)),
+          infoBox('শুধু App - ২০০০ টাকা', const Color(0xFF0D47A1)),
+          BigButton('Live Demo দেখুন', Icons.play_arrow, kOrange, () {
+            app.selectCar(const Car('Toyota', 'Aqua', 'Hybrid', 2018));
+            Navigator.popUntil(context, (r) => r.isFirst);
+          }),
+          if (realSales.isNotEmpty) ...[
+            heading('সাম্প্রতিক বিক্রি'),
+            for (final sale in realSales)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.check_circle,
+                      color: Colors.green, size: 32),
+                  title: Text(sale),
+                ),
+              ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+// END OF FILE - TOTAL LINES: 3111
