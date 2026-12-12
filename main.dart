@@ -2945,7 +2945,7 @@ class DetailPage extends StatelessWidget {
 // -------------------------------------------------------------
 // CUSTOMER CARE (digital helper first, then admin)
 // -------------------------------------------------------------
-const String adminPhone = ''; // put the admin WhatsApp number here
+const String adminPhone = '8801951639460'; // put the admin WhatsApp number here
 
 class CarePage extends StatefulWidget {
   final String question;
