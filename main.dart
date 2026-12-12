@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 7 Batch 1 (150 codes)
+// RS AUTO SCAN - Version 8
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -152,6 +152,7 @@ const String updateUrl =
     'https://raw.githubusercontent.com/omg218063-web/rs-auto-scan/main/data.json';
 Map<String, String> extraCodes = {};
 Map<String, List<String>> extraModels = {};
+String notice = ''; // admin notice (new price etc.), from data.json
 List<String> realSales = []; // only real sales, typed by admin
 
 void applyExtra(String text) {
@@ -161,6 +162,7 @@ void applyExtra(String text) {
       .map((k, v) => MapEntry(k, List<String>.from(v)));
   extraCodes = codes;
   realSales = List<String>.from(j['sales'] ?? []);
+  notice = (j['notice'] ?? '').toString();
   extraModels = models;
 }
 
@@ -1989,7 +1991,7 @@ class _ProfilePageState extends State<ProfilePage> {
               const Color(0xFFE65100), () => openPage(const OffersPage())),
         ]),
         const SizedBox(height: 14),
-        const Text('RS Auto Scan v7 (Batch 1, 150 codes)\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v8\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -3010,7 +3012,7 @@ class _CarePageState extends State<CarePage> {
       chat.add({'me': true, 'text': text});
       chat.add({
         'me': false,
-        'text': reply ??
+        'text': reply ?? friendReply(text) ??
             'এটার উত্তর আমার জানা নেই। নিচের "Admin কে পাঠান" চাপুন।'
       });
       if (chat.length > 40) chat = chat.sublist(chat.length - 40);
@@ -3042,7 +3044,7 @@ class _CarePageState extends State<CarePage> {
         child: Column(children: [
           Expanded(
             child: ListView(padding: const EdgeInsets.all(12), children: [
-              infoBox('Digital Helper: code লিখুন, যেমন P0301',
+              infoBox('Digital Helper: code লিখুন (যেমন P0301), অথবা কথা বলুন। দাম, Scan করার নিয়ম, গাড়ির সমস্যা জিজ্ঞাসা করতে পারেন।',
                   const Color(0xFF37474F)),
               for (final m in chat)
                 Align(
@@ -3091,8 +3093,10 @@ class OffersPage extends StatelessWidget {
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(14), children: [
           heading('আমাদের দাম'),
-          infoBox('App + Adapter - ৪০০০ টাকা', const Color(0xFF1B5E20)),
-          infoBox('শুধু App - ২০০০ টাকা', const Color(0xFF0D47A1)),
+          if (notice.isNotEmpty) infoBox('📢 Notice: $notice', const Color(0xFF8B0000)),
+          infoBox('শুধু Software - ২০০০ টাকা (Adapter ছাড়া Scan হবে না)', const Color(0xFF0D47A1)),
+          infoBox('Software + Bluetooth Adapter - ৪০০০ টাকা (Software ২০০০ + Adapter ২০০০)', const Color(0xFF1B5E20)),
+          infoBox('একবার কিনলেই হবে, মাসে মাসে টাকা না। Bkash / Nagad / Cash সব চলে।', const Color(0xFF37474F)),
           BigButton('Live Demo দেখুন', Icons.play_arrow, kOrange, () {
             app.selectCar(const Car('Toyota', 'Aqua', 'Hybrid', 2018));
             Navigator.popUntil(context, (r) => r.isFirst);
@@ -3428,7 +3432,257 @@ const Map<String, Fault> faultsB1 = {
   'U0129': Fault('Brake system control module এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_net, x_net, c_net, r_net),
 };
 
-Fault? faultOf(String code) => faultsB1[code] ?? faults[code];
+Fault? faultOf(String code) =>
+    faultsB1[code] ?? faultsB2[code] ?? faults[code];
+
+// -------------------------------------------------------------
+// FAULT DETAILS BATCH 2 (generated)
+// -------------------------------------------------------------
+const String w_ecm = 'ECM (ইঞ্জিন কম্পিউটার) এর ভেতরের চিপ বা memory সমস্যা, Battery ভোল্টেজের ওঠানামা, পানি ঢোকা বা ভুল programming।';
+const List<String> x_ecm = ['Battery ভোল্টেজ, fuse ও ground চেক করুন', 'Code মুছে আবার আসে কি দেখুন', 'ECM মেরামত বা বদল ও programming (বিশেষজ্ঞ দিয়ে)'];
+const String c_ecm = 'বেশি';
+const String r_ecm = 'গাড়ি start নাও হতে পারে বা হঠাৎ বন্ধ হতে পারে।';
+const String w_imm = 'চাবির chip বা immobilizer antenna খারাপ, চাবি ECM এ register করা নেই, বা তার সমস্যা।';
+const List<String> x_imm = ['অন্য চাবি দিয়ে চেষ্টা করুন', 'Antenna ring এর তার ও কানেক্টর চেক', 'চাবি আবার register বা ECM / immobilizer মেরামত (বিশেষজ্ঞ দিয়ে)'];
+const String c_imm = 'মাঝারি থেকে বেশি';
+const String r_imm = 'গাড়ি start হবে না।';
+const String w_netm = 'ওই module এর power, ground বা fuse সমস্যা, CAN তার ছেঁড়া, অথবা module নিজেই খারাপ।';
+const List<String> x_netm = ['Battery ভোল্টেজ, ওই module এর fuse ও ground চেক', 'CAN তার ও কানেক্টর দেখুন', 'Module পরীক্ষা, দরকারে মেরামত বা বদল'];
+const String c_netm = 'নিশ্চিত নয়';
+const String r_netm = 'ওই অংশ কাজ করবে না, একাধিক বাতি জ্বলতে পারে।';
+const String w_hvm = 'Hybrid এর মোটর, সেন্সর, cooling বা battery control এর সমস্যা।';
+const List<String> x_hvm = ['HV system এ শুধু প্রশিক্ষিত লোক কাজ করবেন। কমলা তারে হাত দেবেন না', 'Techstream দিয়ে সংশ্লিষ্ট data ও অন্য code দেখুন', 'সেন্সর, cooling বা সংশ্লিষ্ট part পরীক্ষা ও বদল'];
+const String c_hvm = 'বেশি';
+const String r_hvm = 'Hybrid system বন্ধ বা limp mode এ যেতে পারে।';
+const String w_afr = 'A/F (Air-Fuel) সেন্সর পুরনো বা খারাপ, Exhaust লিক, তার সমস্যা।';
+const List<String> x_afr = ['Exhaust লিক ও কানেক্টর চেক', 'অন্য Lean / Rich code আগে ঠিক করুন', 'A/F সেন্সর বদল'];
+const String c_afr = 'মাঝারি';
+const String r_afr = 'তেল খরচ বাড়বে, Catalytic Converter নষ্ট হতে পারে।';
+const String w_fpr = 'Fuel pump relay বা fuse পোড়া, Fuel pump খারাপ, বা তার সমস্যা।';
+const List<String> x_fpr = ['Fuel pump এর fuse ও relay চেক', 'Pump এ ভোল্টেজ আছে কি মাপুন', 'Pump বা relay বদল'];
+const String c_fpr = 'মাঝারি';
+const String r_fpr = 'গাড়ি start হবে না বা চলতে চলতে বন্ধ হতে পারে।';
+const String w_igt = 'Igniter বা Ignition Coil খারাপ, তার সমস্যা, বা সিগনাল আসছে না।';
+const List<String> x_igt = ['তার ও কানেক্টর চেক', 'Coil / igniter অন্য cylinder এ লাগিয়ে test', 'খারাপ part বদল'];
+const String c_igt = 'কম থেকে মাঝারি';
+const String r_igt = 'Misfire হবে, গাড়ি start নাও হতে পারে।';
+const String w_vvtm = 'ইঞ্জিন অয়েল কম বা নোংরা, OCV solenoid বা তেলের ছাঁকনি বন্ধ, cam phaser এ সমস্যা, অথবা timing chain ঢিলা।';
+const List<String> x_vvtm = ['ইঞ্জিন অয়েলের level ও অবস্থা দেখুন', 'OCV solenoid ও তার চেক, solenoid পরিষ্কার', 'সমস্যা থাকলে timing chain ও cam phaser পরীক্ষা করান'];
+const String c_vvtm = 'কম থেকে বেশি';
+const String r_vvtm = 'ইঞ্জিন কাঁপবে, পাওয়ার ও মাইলেজ কমবে।';
+const String w_strt = 'Starter সিগনাল বা সুইচ, তার বা Battery সমস্যা।';
+const List<String> x_strt = ['Battery ও terminal চেক', 'Starter সুইচ ও তার চেক', 'Starter motor বা সুইচ বদল'];
+const String c_strt = 'কম থেকে মাঝারি';
+const String r_strt = 'গাড়ি start নিতে সমস্যা হবে।';
+const String w_pnp = 'Park / Neutral সুইচ খারাপ বা adjust নেই, তার সমস্যা।';
+const List<String> x_pnp = ['Selector এর তার ও কানেক্টর চেক', 'সুইচ adjust করুন', 'সুইচ বদল'];
+const String c_pnp = 'কম থেকে মাঝারি';
+const String r_pnp = 'গাড়ি start নাও হতে পারে বা ভুল gear দেখাবে।';
+const String w_vtec = 'ইঞ্জিন অয়েল কম বা নোংরা, VTEC solenoid বা oil pressure switch খারাপ, rocker arm এ সমস্যা।';
+const List<String> x_vtec = ['ইঞ্জিন অয়েলের level ও অবস্থা দেখুন, দরকারে বদল', 'VTEC solenoid ও pressure switch চেক', 'Rocker arm / valve train পরীক্ষা'];
+const String c_vtec = 'মাঝারি থেকে বেশি';
+const String r_vtec = 'পাওয়ার কমবে, ইঞ্জিনের ক্ষতি হতে পারে।';
+const String w_oh = 'Coolant কম, Radiator বা Fan সমস্যা, Thermostat বা water pump খারাপ।';
+const List<String> x_oh = ['Coolant level ও লিক দেখুন', 'Fan ও Thermostat কাজ করছে কি দেখুন', 'Radiator ও water pump পরীক্ষা'];
+const String c_oh = 'মাঝারি';
+const String r_oh = 'ইঞ্জিন overheat হয়ে মারাত্মক ক্ষতি (head gasket) হতে পারে।';
+const String w_tfp = 'Transmission oil কম, pump দুর্বল, filter বন্ধ বা pressure সেন্সর সমস্যা।';
+const List<String> x_tfp = ['Fluid level ও অবস্থা দেখুন', 'Pressure সেন্সর ও তার চেক', 'Valve body বা pump মেরামত'];
+const String c_tfp = 'বেশি';
+const String r_tfp = 'Gear slip করবে, gearbox নষ্ট হতে পারে।';
+const String w_gsen = 'Acceleration (G) সেন্সর এর zero point calibration করা হয়নি বা সেন্সর খারাপ।';
+const List<String> x_gsen = ['গাড়ি সমান জায়গায় রাখুন', 'Techstream দিয়ে zero point calibration করুন', 'সেন্সর বদল'];
+const String c_gsen = 'কম থেকে মাঝারি';
+const String r_gsen = 'VSC / ABS বাতি জ্বলবে, নিয়ন্ত্রণ সহায়তা কমবে।';
+const String w_airbag = 'Airbag (SRS) সিস্টেমে সমস্যা। Airbag কাজ না করতে পারে।';
+const List<String> x_airbag = ['Airbag এর তার বা কানেক্টরে নিজে হাত দেবেন না, এগুলো হঠাৎ ফেটে যেতে পারে', 'SRS বিশেষজ্ঞ বা scanner দিয়ে code পরীক্ষা', 'খারাপ part বদল (বিশেষজ্ঞ দিয়ে)'];
+const String c_airbag = 'মাঝারি থেকে বেশি';
+const String r_airbag = 'দুর্ঘটনায় Airbag না খুলতে পারে, যা প্রাণঘাতী হতে পারে।';
+const String w_btsol = 'Boost control solenoid, vacuum hose বা তার সমস্যা।';
+const List<String> x_btsol = ['Vacuum hose ও কানেক্টর চেক', 'Solenoid কাজ test', 'Solenoid বদল'];
+const String c_btsol = 'মাঝারি';
+const String r_btsol = 'Turbo ঠিকমতো boost দেবে না, পাওয়ার কমবে।';
+const String w_hvfp = 'Fuel pump দুর্বল, Fuel filter বন্ধ, pressure regulator বা সেন্সর খারাপ।';
+const List<String> x_hvfp = ['Fuel filter চেক', 'Fuel pressure মাপুন', 'Pump বা regulator বদল'];
+const String c_hvfp = 'মাঝারি থেকে বেশি';
+const String r_hvfp = 'গাড়ি start নিতে সমস্যা, চলতে চলতে বন্ধ হতে পারে।';
+const String w_dpf = 'DPF (ধোঁয়ার ফিল্টার) বন্ধ বা দক্ষতা কম।';
+const List<String> x_dpf = ['Regeneration চালান', 'Differential pressure সেন্সর চেক', 'DPF পরিষ্কার বা বদল'];
+const String c_dpf = 'বেশি';
+const String r_dpf = 'পাওয়ার কমবে, ইঞ্জিনের ক্ষতি হতে পারে।';
+const String w_ped = 'Accelerator pedal বা Throttle সেন্সর A / B এর সিগনাল মিলছে না।';
+const List<String> x_ped = ['তার ও কানেক্টর চেক', 'Pedal ও throttle সেন্সর reading মেলান', 'সেন্সর বদল'];
+const String c_ped = 'মাঝারি';
+const String r_ped = 'Pedal চাপলে গাড়ি সাড়া নাও দিতে পারে, limp mode এ যাবে।';
+
+const Map<String, Fault> faultsB2 = {
+  'P0606': Fault('ECM (ইঞ্জিন কম্পিউটার) এর processor এ সমস্যা।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0600': Fault('ECM এর serial communication link এ সমস্যা।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0601': Fault('ECM এর memory checksum এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0602': Fault('ECM এর programming এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0603': Fault('ECM এর KAM memory এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0604': Fault('ECM এর RAM memory এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0605': Fault('ECM এর ROM memory এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0607': Fault('ECM এর performance এ সমস্যা।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0608': Fault('ECM এর Vehicle Speed output A এ সমস্যা।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0609': Fault('ECM এর Vehicle Speed output B এ সমস্যা।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P0610': Fault('ECM এর vehicle options এ ভুল।', w_ecm, x_ecm, c_ecm, r_ecm),
+  'P1611': Fault('Immobilizer এ ID discrimination সমস্যা (Nissan)।', w_imm, x_imm, c_imm, r_imm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1612': Fault('ECM ও Immobilizer এর যোগাযোগে সমস্যা (Nissan)।', w_imm, x_imm, c_imm, r_imm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1620': Fault('Nissan / Toyota এর নিজস্ব code (P1620)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1621': Fault('Nissan / Toyota এর নিজস্ব code (P1621)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1622': Fault('Nissan / Toyota এর নিজস্ব code (P1622)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1623': Fault('Nissan / Toyota এর নিজস্ব code (P1623)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'B2799': Fault('Engine Immobilizer সিস্টেমে সমস্যা (Toyota)।', w_imm, x_imm, c_imm, r_imm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'B2780': Fault('Toyota এর নিজস্ব code (B2780)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'U0101': Fault('TCM (Transmission কম্পিউটার) এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0102': Fault('Transfer case control module এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0131': Fault('Power steering control module এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0140': Fault('Body control module (BCM) এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0155': Fault('Instrument cluster (meter) এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0164': Fault('AC (HVAC) control module এর সাথে যোগাযোগ বিচ্ছিন্ন।', w_netm, x_netm, c_netm, r_netm),
+  'U0401': Fault('ECM থেকে ভুল data আসছে।', w_netm, x_netm, c_netm, r_netm),
+  'U1000': Fault('CAN যোগাযোগে সমস্যা (maker ভেদে আলাদা)।', w_netm, x_netm, c_netm, r_netm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P0A1F': Fault('Battery Energy Control Module (BECM) এ সমস্যা।', w_hvm, x_hvm, c_hvm, r_hvm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P0A2F': Fault('Hybrid এর নিজস্ব code (P0A2F)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P0A3F': Fault('Hybrid এর নিজস্ব code (P0A3F)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P0A9E': Fault('Hybrid এর নিজস্ব code (P0A9E)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P0B3A': Fault('Hybrid এর নিজস্ব code (P0B3A)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P3101': Fault('Toyota Hybrid এর নিজস্ব code (P3101)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P3105': Fault('Toyota Hybrid এর নিজস্ব code (P3105)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P3106': Fault('Toyota Hybrid এর নিজস্ব code (P3106)।', w_hvm, x_hvm, c_hvm, r_hvm, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1100': Fault('Toyota এর নিজস্ব code (P1100)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1127': Fault('Toyota এর নিজস্ব code (P1127)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1128': Fault('Toyota এর নিজস্ব code (P1128)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1129': Fault('Toyota এর নিজস্ব code (P1129)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1130': Fault('Toyota এর নিজস্ব code (P1130)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1133': Fault('A/F সেন্সর (Bank 1) ধীরে সাড়া দিচ্ছে (Toyota)।', w_afr, x_afr, c_afr, r_afr, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1200': Fault('Fuel pump relay সার্কিটে সমস্যা (Toyota)।', w_fpr, x_fpr, c_fpr, r_fpr, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1300': Fault('Igniter সার্কিটে সমস্যা, cylinder ১ (Toyota)।', w_igt, x_igt, c_igt, r_igt, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1310': Fault('Igniter সার্কিটে সমস্যা, cylinder ২ (Toyota)।', w_igt, x_igt, c_igt, r_igt, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1335': Fault('Crankshaft সেন্সরের সিগনাল cranking এর সময় নেই (Toyota)।', w_crank, x_crank, c_crank, r_crank, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1349': Fault('VVT সিস্টেমে সমস্যা, Bank 1 (Toyota)।', w_vvtm, x_vvtm, c_vvtm, r_vvtm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1410': Fault('Toyota এর নিজস্ব code (P1410)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P1500': Fault('Starter সিগনাল সার্কিটে সমস্যা (Toyota)।', w_strt, x_strt, c_strt, r_strt, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1656': Fault('OCV (VVT oil control valve) সার্কিটে সমস্যা, Bank 1 (Toyota)।', w_vvtm, x_vvtm, c_vvtm, r_vvtm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1780': Fault('Park / Neutral সুইচে সমস্যা (Toyota)।', w_pnp, x_pnp, c_pnp, r_pnp, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1259': Fault('VTEC সিস্টেমে সমস্যা (Honda)।', w_vtec, x_vtec, c_vtec, r_vtec, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1456': Fault('EVAP সিস্টেমে লিক, fuel tank অংশ (Honda)।', w_evl, x_evl, c_evl, r_evl, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P2646': Fault('Rocker arm actuator (VTEC) বন্ধ অবস্থায় আটকে আছে বা কাজ করছে না।', w_vtec, x_vtec, c_vtec, r_vtec),
+  'P2647': Fault('Rocker arm actuator (VTEC) চালু অবস্থায় আটকে আছে।', w_vtec, x_vtec, c_vtec, r_vtec),
+  'P1212': Fault('TCS (Traction Control) এর যোগাযোগ লাইনে সমস্যা (Nissan)।', w_netm, x_netm, c_netm, r_netm, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1217': Fault('ইঞ্জিন অতিরিক্ত গরম হয়ে গেছে (Nissan)।', w_oh, x_oh, c_oh, r_oh, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P1574': Fault('Nissan এর নিজস্ব code (P1574)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P0868': Fault('Transmission fluid pressure কম।', w_tfp, x_tfp, c_tfp, r_tfp),
+  'C1202': Fault('Toyota এর নিজস্ব code (C1202)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'C1249': Fault('Toyota এর নিজস্ব code (C1249)।', w_maker, x_maker, c_maker, r_maker, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'C1336': Fault('Acceleration (G) সেন্সরের zero point calibration করা হয়নি (Toyota)।', w_gsen, x_gsen, c_gsen, r_gsen),
+  'B1000': Fault('Airbag ECU তে সমস্যা (Toyota)।', w_airbag, x_airbag, c_airbag, r_airbag, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'B1100': Fault('Airbag সিস্টেমে সমস্যা (Toyota)।', w_airbag, x_airbag, c_airbag, r_airbag, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'B1421': Fault('Airbag সিস্টেমে সমস্যা (Toyota)।', w_airbag, x_airbag, c_airbag, r_airbag, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'B1650': Fault('Airbag সিস্টেমে সমস্যা (Toyota)।', w_airbag, x_airbag, c_airbag, r_airbag, 'অর্থ যাচাই করতে পারিনি, Part কিনবেন না'),
+  'P0046': Fault('Turbo boost control solenoid সার্কিটে সমস্যা (range / performance)।', w_btsol, x_btsol, c_btsol, r_btsol),
+  'P0087': Fault('Fuel rail / সিস্টেমের pressure অনেক কম।', w_hvfp, x_hvfp, c_hvfp, r_hvfp),
+  'P2002': Fault('DPF (ধোঁয়ার ফিল্টার) এর দক্ষতা কম।', w_dpf, x_dpf, c_dpf, r_dpf),
+  'P2135': Fault('Throttle / Pedal সেন্সর A ও B এর ভোল্টেজ মিলছে না।', w_ped, x_ped, c_ped, r_ped),
+};
+
+
+// -------------------------------------------------------------
+// CUSTOMER CARE: friendly answers without a code
+// -------------------------------------------------------------
+// Fill these in. If empty, the helper sends the customer to the admin.
+const String shopAddress = '';
+const String shopHours = '';
+const String adapterText = '';
+const String warrantyText = '';
+const String homeServiceText = '';
+
+const String priceText =
+    'আসসালামু আলাইকুম!\n'
+    'শুধু Software - 2000 টাকা (শুধু Software দিয়ে গাড়ি Scan হবে না, Bluetooth Adapter লাগবে)\n'
+    'Software + Bluetooth Adapter একসাথে - 4000 টাকা (Software 2000 + Adapter 2000)\n'
+    'একবার কিনলেই হবে, মাসে মাসে টাকা না। আপডেট হওয়ার আগ পর্যন্ত এই দাম থাকবে। আপডেট আসলে Admin সবাইকে Notice পাঠাই দিবে, Notice এ নতুন দাম লেখা থাকবে।\n'
+    'Bkash / Nagad / Cash - সব চলে।\n'
+    'আপনি কোনটা নিবেন? শুধু Software, নাকি Adapter সহ?';
+
+String askAdmin(String what, String text) => text.isNotEmpty
+    ? text
+    : '$what এটা Admin বলতে পারবে। WhatsApp: $adminPhone';
+
+String? friendReply(String raw) {
+  final t = raw.toLowerCase();
+  bool has(List<String> words) => words.any((w) => t.contains(w));
+  bool word(List<String> words) =>
+      words.any((w) => RegExp('\\b$w\\b').hasMatch(t));
+
+  if (has(['সালাম', 'আসসালামু', 'assalam', 'salam'])) {
+    return 'ওয়ালাইকুম আসসালাম ভাই! কেমন আছেন? কী সাহায্য লাগবে? Code লিখলে তার মানে বলে দেব।';
+  }
+  if (has(['কেমন আছ', 'kemon ach', 'how are you'])) {
+    return 'আলহামদুলিল্লাহ ভালো আছি ভাই। আপনি কেমন আছেন? গাড়ির কী সমস্যা?';
+  }
+  if (has(['আল্লাহ', 'allah', 'আলহামদুলিল্লাহ', 'ইনশাআল্লাহ'])) {
+    return 'আল্লাহ ভরসা ভাই। আর কিছু জানতে চাইলে বলুন।';
+  }
+  if (has(['ধন্যবাদ', 'থ্যাংক', 'thanks', 'thank you', 'shukriya'])) {
+    return 'ধন্যবাদ ভাই! আরও কিছু লাগলে জিজ্ঞাসা করবেন।';
+  }
+  if (has(['তুমি কে', 'আপনি কে', 'tumi ke', 'who are you'])) {
+    return 'আমি RS Auto Scan এর Digital Helper, মানুষ না। গাড়ির code এর মানে, কারণ আর কী করতে হবে বলতে পারি। বাকিটা Admin দেখবে।';
+  }
+  if (word(['hi', 'hello', 'hey']) || has(['হাই', 'হ্যালো', 'হেলো'])) {
+    return 'হ্যালো ভাই! বলুন, কী জানতে চান? Code লিখলে মানে বলে দেব।';
+  }
+  if (has(['কতদিন', 'কত দিন']) && has(['অফার', 'offer'])) {
+    return 'আপডেট আসা পর্যন্ত এই দাম থাকবে। আপডেট আসলে Admin সবাইকে Notice পাঠাবে, তাতে নতুন দাম লেখা থাকবে।';
+  }
+  if (has(['দাম', 'price', 'টাকা', 'taka', 'rate', 'রেট', 'অফার', 'offer', 'কিনব', 'কিনতে'])) {
+    return priceText;
+  }
+  if (has(['কতক্ষণ', 'kotokkhon', 'কত সময়'])) {
+    return 'Scan এ সাধারণত কয়েক মিনিট লাগে। মেরামতে কত সময় লাগবে তা সমস্যার উপর নির্ভর করে, Admin জানাবে।';
+  }
+  if (has(['কোথায়', 'ঠিকানা', 'location', 'address']) && has(['দোকান', 'shop', 'garage', 'গ্যারেজ', 'ঠিকানা', 'address'])) {
+    return askAdmin('দোকানের ঠিকানা', shopAddress);
+  }
+  if (has(['কয়টা পর্যন্ত', 'খোলা', 'বন্ধ থাকে', 'open', 'সময়সূচি'])) {
+    return askAdmin('দোকান কয়টা পর্যন্ত খোলা', shopHours);
+  }
+  if (has(['adapter', 'অ্যাডাপ্টার', 'এডাপ্টার', 'elm'])) {
+    return askAdmin(
+        'Adapter লাগবে ELM327 Bluetooth (Classic), WiFi বা BLE না। কোথায় পাবেন,',
+        adapterText);
+  }
+  if (has(['warranty', 'ওয়ারেন্টি', 'গ্যারান্টি'])) {
+    return askAdmin('Warranty নিয়ে', warrantyText);
+  }
+  if (has(['home service', 'হোম সার্ভিস', 'বাসায়', 'বাড়িতে এসে'])) {
+    return askAdmin('Home Service আছে কি না', homeServiceText);
+  }
+  if (has(['scan করব', 'স্ক্যান করব', 'কিভাবে scan', 'কিভাবে স্ক্যান', 'scan korbo', 'কীভাবে scan'])) {
+    return 'Scan করার নিয়ম:\n১. গাড়ি Park করুন, Ignition ON করুন\n২. Adapter OBD port এ লাগান\n৩. Phone এ Bluetooth pair করুন (1234 / 0000)\n৪. App এ গাড়ি বেছে CONNECT চাপুন\n৫. SCAN ENGINE চাপুন';
+  }
+  if (has(['start হয় না', 'স্টার্ট হয় না', 'start hoy na', 'স্টার্ট নেয় না', 'start নেয় না'])) {
+    return 'আগে দেখুন:\n১. Battery ও terminal ঠিক আছে কি (ভোল্টেজ ১২V এর কাছাকাছি)\n২. Starter এ আওয়াজ হচ্ছে কি\n৩. Fuel pump এর fuse ও relay\n৪. Dashboard এ চাবির (immobilizer) বাতি জ্বলছে কি\nতারপর Scan করে code লিখুন।';
+  }
+  if (has(['তেল বেশি', 'tel beshi', 'মাইলেজ'])) {
+    return 'তেল বেশি খেলে দেখুন:\n১. Air filter ও Spark Plug\n২. Tyre এর বাতাস\n৩. O2 / MAF সেন্সরের code আছে কি\nScan করে code লিখলে আরও ভালো বলতে পারব।';
+  }
+  if (has(['ac', 'এসি']) && has(['ঠান্ডা', 'thanda', 'cool'])) {
+    return 'AC ঠান্ডা না হলে দেখুন:\n১. Gas কম কি\n২. Compressor clutch চলছে কি\n৩. AC এর fuse ও relay\n৪. Condenser fan ও Cabin filter\nএই app AC এর code পড়ে না।';
+  }
+  if (has(['check engine', 'চেক ইঞ্জিন', 'engine বাতি', 'ইঞ্জিন বাতি'])) {
+    return 'Check Engine বাতি জ্বললে Scan করে code দেখুন। বাতি দপদপ (blink) করলে গাড়ি চালাবেন না, বড় misfire হতে পারে।';
+  }
+  if (has(['গাড়ি গরম', 'গরম হয়', 'overheat', 'গরম হয়ে'])) {
+    return 'গাড়ি থামিয়ে ইঞ্জিন বন্ধ করুন। গরম থাকলে radiator cap খুলবেন না। ঠান্ডা হলে coolant level ও fan দেখুন। এভাবে চালিয়ে গেলে ইঞ্জিন নষ্ট হতে পারে।';
+  }
+  if (has(['ব্রেক', 'brake', 'break'])) {
+    return 'Brake নরম লাগলে বা কম ধরলে গাড়ি চালাবেন না। Brake oil level, লিক ও pad দেখান। এটা নিরাপত্তার ব্যাপার, দ্রুত মেকানিককে দেখান।';
+  }
+  return null;
+}
 
 // -------------------------------------------------------------
 // CONNECT SCREEN PHOTO (JPEG, saved as text)
@@ -5013,4 +5267,4 @@ rqpEYo605etdXUaBZbUnC805+tdXUTILak+2R81pLQkRjBxzXV1Z5joBFAC0hI5/wrITAfrpuBXV1KkM
 tqSMkIcfdXV1WuUCzQ20jmCfLseW6msxKf2EHyP511dWzpv60ROX+mySLwqwOldXV2WcpjWqpcj3T8q6upeTyjsfJSeurq6uazWj
 /9k=
 ''';
-// END OF FILE - TOTAL LINES: 5016
+// END OF FILE - TOTAL LINES: 5270
