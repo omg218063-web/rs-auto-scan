@@ -27,6 +27,10 @@ jobs:
         run: |
           flutter create --project-name rs_auto_scan --org com.rsautoscan --platforms=android app
           cp main.dart app/lib/main.dart
+          if [ -f connect_bg.jpg ]; then
+            mkdir -p app/assets && cp connect_bg.jpg app/assets/
+            sed -i 's/^  uses-material-design: true/&\n  assets:\n    - assets\/connect_bg.jpg/' app/pubspec.yaml
+          fi
           rm -rf app/test
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' app/android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="RS Auto Scan"/' app/android/app/src/main/AndroidManifest.xml
