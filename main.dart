@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 8
+// RS AUTO SCAN - Version 9
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -83,10 +83,15 @@ const List<Brand> brands = [
   Brand('Lexus', Color(0xFF455A64), ['RX', 'NX', 'ES', 'UX']),
   Brand('BMW', Color(0xFF0277BD), ['X1', 'X5', '3-Series', '5-Series']),
   Brand('Mercedes', Color(0xFF37474F), ['C-Class', 'E-Class', 'GLE']),
+  Brand('Ford', Color(0xFF1A237E), ['Ranger', 'Everest', 'EcoSport', 'Focus', 'Fiesta']),
+  Brand('Daihatsu', Color(0xFFC62828), ['Mira', 'Move', 'Tanto', 'Terios', 'Rocky', 'Hijet']),
+  Brand('EOBD', Color(0xFF2E7D32), ['Any Car (Petrol)', 'Any Car (Hybrid)', 'Any Car (Electric)']),
 ];
 
 // Guess the fuel type. The mechanic can always change it.
 String guessFuel(String brand, String model) {
+  if (model.contains('(Hybrid)')) return 'Hybrid';
+  if (model.contains('(Electric)')) return 'Electric';
   const electric = [
     'Leaf (EV)', 'Kona Electric', 'Ioniq 6', 'ZS EV', 'Windsor EV',
     'Atto 3', 'Dolphin', 'Seal', 'Atto 2',
@@ -224,6 +229,7 @@ abstract class ObdLink {
   Future<LiveData> readLive();
   Future<List<int>?> readPid(String pid, int count); // one value, 2 sec
   Future<String> rawRead(String command); // read-only test commands
+  Future<String> readVin(); // mode 09 PID 02, read only
   Future<void> close();
 }
 
@@ -238,6 +244,11 @@ class DemoLink implements ObdLink {
   bool get isDemo => true;
   @override
   String get name => 'Demo';
+  @override
+  Future<String> readVin() async {
+    await Future.delayed(const Duration(milliseconds: 600));
+    return 'ZVW40-0015820';
+  }
 
   @override
   Future<List<String>> readCodes() async {
@@ -613,6 +624,33 @@ class BluetoothLink implements ObdLink {
   }
 
   @override
+  Future<String> readVin() async {
+    await _wakeCar();
+    final lines = await _send('0902');
+    final hex = StringBuffer();
+    for (var l in lines) {
+      if (RegExp(r'^[0-9A-F]:').hasMatch(l)) {
+        l = l.substring(2);
+      } else if (RegExp(r'^[0-9A-F]{3}$').hasMatch(l)) {
+        continue; // length line
+      }
+      if (l.startsWith('4902')) l = l.length > 6 ? l.substring(6) : '';
+      hex.write(l);
+    }
+    final h = hex.toString();
+    final vin = StringBuffer();
+    for (int i = 0; i + 1 < h.length; i += 2) {
+      final b = int.tryParse(h.substring(i, i + 2), radix: 16) ?? 0;
+      final ch = String.fromCharCode(b);
+      if (RegExp(r'[A-Z0-9]').hasMatch(ch)) vin.write(ch);
+    }
+    var v = vin.toString();
+    if (v.length > 17) v = v.substring(v.length - 17);
+    if (v.isEmpty) throw Exception('এই গাড়ি VIN দেয় না। হাতে লিখুন।');
+    return v;
+  }
+
+  @override
   Future<List<int>?> readPid(String pid, int count) async {
     if (!_woken) await _wakeCar(); // first contact can be slow
     return _pid(pid, count, const Duration(seconds: 2));
@@ -661,6 +699,31 @@ class AppState extends ChangeNotifier {
   ObdLink? link;
   List<ScanRecord> history = [];
   String garage = '';
+  String? autoAction; // what to open when the Scan screen shows
+  List<String> recentBrands = [];
+  List<String> vins = [];
+
+  Future<void> addRecent(String name) async {
+    recentBrands.remove(name);
+    recentBrands.insert(0, name);
+    if (recentBrands.length > 8) recentBrands = recentBrands.sublist(0, 8);
+    try {
+      await Store.write('recent', jsonEncode(recentBrands));
+    } catch (e) {
+      debugPrint('Save failed: $e');
+    }
+  }
+
+  Future<void> addVin(String v) async {
+    vins.remove(v);
+    vins.insert(0, v);
+    if (vins.length > 10) vins = vins.sublist(0, 10);
+    try {
+      await Store.write('vins', jsonEncode(vins));
+    } catch (e) {
+      debugPrint('Save failed: $e');
+    }
+  }
 
   void openTab(int i) {
     tab = i;
@@ -698,6 +761,10 @@ class AppState extends ChangeNotifier {
       final extra = await Store.read('extra');
       if (extra != null) applyExtra(extra);
       garage = await Store.read('garage') ?? '';
+      final rb = await Store.read('recent');
+      if (rb != null) recentBrands = List<String>.from(jsonDecode(rb));
+      final vs = await Store.read('vins');
+      if (vs != null) vins = List<String>.from(jsonDecode(vs));
       final text = await Store.read('history');
       if (text != null) {
         history = (jsonDecode(text) as List)
@@ -793,25 +860,20 @@ class _MainShellState extends State<MainShell> {
       animation: app,
       builder: (context, _) {
         // Not const, so the open page refreshes when data changes.
-        final pages = <Widget>[HomePage(), ScanPage(), HistoryPage(), ProfilePage()];
-        return Scaffold(
-          body: SafeArea(child: pages[app.tab]),
-          bottomNavigationBar: BottomNavigationBar(
-            currentIndex: app.tab,
-            onTap: app.openTab,
-            type: BottomNavigationBarType.fixed,
-            backgroundColor: const Color(0xFF111D33),
-            selectedItemColor: kYellow,
-            unselectedItemColor: Colors.white60,
-            iconSize: 30,
-            items: const [
-              BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
-              BottomNavigationBarItem(icon: Icon(Icons.search), label: 'Scan'),
-              BottomNavigationBarItem(
-                  icon: Icon(Icons.history), label: 'History'),
-              BottomNavigationBarItem(
-                  icon: Icon(Icons.person), label: 'My Account'),
-            ],
+        final pages = <Widget>[
+          AutelHome(),
+          ScanPage(),
+          HistoryPage(),
+          ProfilePage()
+        ];
+        return PopScope(
+          canPop: app.tab == 0,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop) app.openTab(0);
+          },
+          child: Scaffold(
+            body: SafeArea(child: pages[app.tab]),
+            bottomNavigationBar: RsBottomBar(),
           ),
         );
       },
@@ -1283,16 +1345,13 @@ class _FuelYearPageState extends State<FuelYearPage> {
               year == null
                   ? null
                   : () {
-                      app.selectCar(Car(widget.brand.name, widget.model, fuel,
-                          year!, plate.text.trim()));
-                      if (app.link!.isDemo) {
-                        Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const ConnectPage()));
-                      } else {
-                        Navigator.popUntil(context, (r) => r.isFirst);
-                      }
+                      Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => VinPage(
+                                  widget.brand,
+                                  Car(widget.brand.name, widget.model, fuel,
+                                      year!, plate.text.trim()))));
                     },
             ),
           ],
@@ -1382,6 +1441,36 @@ class _ScanPageState extends State<ScanPage> {
     }
     final link = app.link!;
     final lost = link is BluetoothLink && link.lost;
+
+    // V9: open the page chosen on the VIN / System screen.
+    if (app.autoAction != null &&
+        (ModalRoute.of(context)?.isCurrent ?? false)) {
+      final action = app.autoAction!;
+      app.autoAction = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        switch (action) {
+          case 'scan':
+            scan();
+            break;
+          case 'abs':
+            open(AbsPage(car, link));
+            break;
+          case 'cvt':
+            open(CvtPage(car, link));
+            break;
+          case 'hybrid':
+            open(HybridPage(car, link));
+            break;
+          case 'live':
+            open(LivePage(car, link));
+            break;
+          case 'mode06':
+            open(Mode06Page(link));
+            break;
+        }
+      });
+    }
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1991,7 +2080,7 @@ class _ProfilePageState extends State<ProfilePage> {
               const Color(0xFFE65100), () => openPage(const OffersPage())),
         ]),
         const SizedBox(height: 14),
-        const Text('RS Auto Scan v8\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v9\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -2167,13 +2256,14 @@ class _ConnectPageState extends State<ConnectPage>
 
   @override
   void dispose() {
+    app.autoAction = null;
     anim.dispose();
     super.dispose();
   }
 
   void done() {
-    app.openTab(1);
     Navigator.popUntil(context, (r) => r.isFirst);
+    app.openTab(1);
   }
 
   Future<void> connect() async {
@@ -2964,6 +3054,7 @@ class CarePage extends StatefulWidget {
 class _CarePageState extends State<CarePage> {
   late final box = TextEditingController(text: widget.question);
   List<Map<String, dynamic>> chat = [];
+  bool thinking = false;
 
   @override
   void initState() {
@@ -3006,17 +3097,23 @@ class _CarePageState extends State<CarePage> {
 
   Future<void> send() async {
     final text = box.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || thinking) return;
     final reply = helper(text);
     setState(() {
       chat.add({'me': true, 'text': text});
+      thinking = true;
+      box.clear();
+    });
+    await Future.delayed(const Duration(milliseconds: 900));
+    if (!mounted) return;
+    setState(() {
       chat.add({
         'me': false,
         'text': reply ?? friendReply(text) ??
             'এটার উত্তর আমার জানা নেই। নিচের "Admin কে পাঠান" চাপুন।'
       });
       if (chat.length > 40) chat = chat.sublist(chat.length - 40);
-      box.clear();
+      thinking = false;
     });
     await Store.write('chat', jsonEncode(chat));
   }
@@ -3039,21 +3136,49 @@ class _CarePageState extends State<CarePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Customer Care')),
+      appBar: AppBar(
+          title: Text(thinking ? 'RS Auto Scan ভাবতেছে...' : 'Customer Care')),
       body: SafeArea(
         child: Column(children: [
           Expanded(
-            child: ListView(padding: const EdgeInsets.all(12), children: [
-              infoBox('Digital Helper: code লিখুন (যেমন P0301), অথবা কথা বলুন। দাম, Scan করার নিয়ম, গাড়ির সমস্যা জিজ্ঞাসা করতে পারেন।',
-                  const Color(0xFF37474F)),
-              for (final m in chat)
-                Align(
-                  alignment: m['me'] == true
-                      ? Alignment.centerRight
-                      : Alignment.centerLeft,
-                  child: infoBox('${m['text']}',
-                      m['me'] == true ? kBlue : const Color(0xFF263859)),
+            child: Stack(children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Center(
+                    child: Opacity(
+                      opacity: 0.08,
+                      child: Column(mainAxisSize: MainAxisSize.min, children: const [
+                        Text('RS',
+                            style: TextStyle(
+                                fontSize: 160,
+                                fontWeight: FontWeight.w900,
+                                fontStyle: FontStyle.italic)),
+                        Text('RS Auto Scan / RIS',
+                            style: TextStyle(
+                                fontSize: 22, fontWeight: FontWeight.bold)),
+                      ]),
+                    ),
+                  ),
                 ),
+              ),
+              ListView(padding: const EdgeInsets.all(12), children: [
+                infoBox(
+                    'Digital Helper: code লিখুন (যেমন P0301), অথবা কথা বলুন। দাম, Scan করার নিয়ম, গাড়ির সমস্যা, গল্প, গান, কবিতা জিজ্ঞাসা করতে পারেন।',
+                    const Color(0xFF37474F)),
+                for (int i = 0; i < chat.length; i++)
+                  Align(
+                    alignment: chat[i]['me'] == true
+                        ? Alignment.centerRight
+                        : Alignment.centerLeft,
+                    child: infoBox(
+                        '${chat[i]['text']}',
+                        chat[i]['me'] == true
+                            ? kBlue
+                            : carePalette[i % carePalette.length]),
+                  ),
+                if (thinking)
+                  infoBox('RS Auto Scan ভাবতেছে...', const Color(0xFF455A64)),
+              ]),
             ]),
           ),
           Padding(
@@ -3681,7 +3806,1916 @@ String? friendReply(String raw) {
   if (has(['ব্রেক', 'brake', 'break'])) {
     return 'Brake নরম লাগলে বা কম ধরলে গাড়ি চালাবেন না। Brake oil level, লিক ও pad দেখান। এটা নিরাপত্তার ব্যাপার, দ্রুত মেকানিককে দেখান।';
   }
+  if (has(['গল্প', 'golpo', 'story'])) {
+    return 'একটা ছোট গল্প শুনুন:\nএক গ্রামে রহিম নামে এক মিস্ত্রি ছিল। সে কখনো আন্দাজে Part বদলাত না। আগে Scan করত, Code পড়ত, তারপর কাজ ধরত। একদিন এক সাহেবের গাড়ি এল, সবাই বলল Engine নষ্ট। রহিম Scan করে দেখল শুধু একটা Sensor খারাপ। ২০০ টাকার Sensor বদলে গাড়ি ঠিক। সাহেব খুশি হয়ে রহিমকেই নিজের গাড়ির মিস্ত্রি বানালেন।\nশিক্ষা: আগে দেখো, তারপর বদলাও।';
+  }
+  if (has(['গান', 'gaan', 'song', 'গাইতে'])) {
+    return 'আমার নিজের বানানো ছোট গান:\nচাকা ঘোরে ঘুরঘুর, ইঞ্জিন গায় গান,\nScan করলে Code মেলে, সমস্যা সমাধান।\nআন্দাজে নয় ভাই, আগে দেখো পরীক্ষা,\nঠিক Part ঠিক কাজ, এটাই শিক্ষা।';
+  }
+  if (has(['কবিতা', 'kobita', 'poem'])) {
+    return 'ছোট কবিতা:\nভোরের আলোয় গ্যারেজ খোলে, হাতে নিয়ে যন্ত্র,\nসব গাড়িকে সারিয়ে তোলে, এটাই মিস্ত্রির মন্ত্র।\nধৈর্য ধরে Code পড়ো, তাড়াহুড়ো নয়,\nঠিক কাজের পুরস্কার, কাস্টমারের জয়।';
+  }
   return null;
+}
+
+// -------------------------------------------------------------
+// V9: AUTEL-STYLE SCREENS
+// Home (app icons), RS Scan menu, company list, 3 options, VIN,
+// system selection, service, ADAS, bottom bar.
+// -------------------------------------------------------------
+void go(BuildContext context, Widget page) =>
+    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+void soon(BuildContext context, String name) {
+  showDialog(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(name),
+      content: const Text(
+          'এই App টা পরের version এ আসবে। এখন এই version এ গাড়ি Scan এর কাজ চলে।'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('ঠিক আছে')),
+      ],
+    ),
+  );
+}
+
+// Tools that need a selected car.
+bool needCar(BuildContext context) {
+  if (app.car == null || app.link == null) {
+    showMessage(context, 'আগে Diagnostics থেকে গাড়ি বেছে নিন');
+    return false;
+  }
+  return true;
+}
+
+const List<Color> carePalette = [
+  Color(0xFF1B5E20),
+  Color(0xFF4A148C),
+  Color(0xFF006064),
+  Color(0xFF8D3C00),
+  Color(0xFF880E4F),
+];
+
+const BoxDecoration blueBackground = BoxDecoration(
+  gradient: LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFF0D47A1), Color(0xFF1976D2), Color(0xFF0D47A1)],
+  ),
+);
+
+// Press animation: the button grows a little, then comes back.
+class Pop extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  const Pop({required this.child, required this.onTap, super.key});
+  @override
+  State<Pop> createState() => _PopState();
+}
+
+class _PopState extends State<Pop> {
+  double scale = 1;
+  bool pressed = false;
+
+  Future<void> tap() async {
+    if (pressed) return;
+    pressed = true;
+    setState(() => scale = 1.18);
+    await Future.delayed(const Duration(milliseconds: 130));
+    if (!mounted) return;
+    setState(() => scale = 1);
+    await Future.delayed(const Duration(milliseconds: 110));
+    pressed = false;
+    if (mounted) widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: tap,
+      child: AnimatedScale(
+        scale: scale,
+        duration: const Duration(milliseconds: 120),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// BOTTOM BLACK BAR: Back, Home, Recent, Camera, VCI, Car, Person
+// -------------------------------------------------------------
+class RsBottomBar extends StatelessWidget {
+  RsBottomBar({super.key});
+
+  Widget item(IconData icon, Color color, VoidCallback onTap) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(height: 52, child: Icon(icon, color: color, size: 28)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final link = app.link;
+    final on = link != null &&
+        !link.isDemo &&
+        !(link is BluetoothLink && link.lost);
+    return Container(
+      color: Colors.black,
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 52,
+          child: Row(children: [
+            item(Icons.arrow_back_ios_new, Colors.white, () {
+              if (app.tab != 0) app.openTab(0);
+            }),
+            item(Icons.circle_outlined, Colors.white, () => app.openTab(0)),
+            item(Icons.crop_square, Colors.white, () => app.openTab(2)),
+            item(Icons.photo_camera, Colors.white70,
+                () => soon(context, 'Camera')),
+            item(on ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
+                on ? Colors.greenAccent : Colors.redAccent, () async {
+              if (on) {
+                showMessage(context, 'VCI Connected: ${app.link!.name}');
+              } else {
+                await connectAdapter(context, () {});
+              }
+            }),
+            item(Icons.directions_car,
+                app.car == null ? Colors.white54 : kYellow, () => app.openTab(1)),
+            item(Icons.person, Colors.white, () => app.openTab(3)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// PART 1: HOME SCREEN (small apps on blue background)
+// -------------------------------------------------------------
+class AppIcon {
+  final String name, bn;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  final bool featured;
+  AppIcon(this.name, this.bn, this.icon, this.color, this.onTap,
+      [this.featured = false]);
+}
+
+class AutelHome extends StatelessWidget {
+  const AutelHome({super.key});
+
+  Widget tile(AppIcon a) {
+    return Pop(
+      onTap: a.onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(
+              color: a.color,
+              borderRadius: BorderRadius.circular(16),
+              border: a.featured ? Border.all(color: Colors.white, width: 2) : null,
+              boxShadow: [
+                BoxShadow(
+                    color: a.featured ? Colors.orangeAccent : Colors.black38,
+                    blurRadius: a.featured ? 16 : 6,
+                    offset: const Offset(0, 3)),
+              ],
+            ),
+            child: Icon(a.icon, color: Colors.white, size: 32),
+          ),
+          const SizedBox(height: 5),
+          Text(a.name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white)),
+          Text(a.bn,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10, color: Colors.white70)),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final apps = <AppIcon>[
+      // Top line
+      AppIcon('Personal Center', 'আমার Account', Icons.account_circle,
+          const Color(0xFF00897B), () => app.openTab(3)),
+      AppIcon('System Settings', 'Settings', Icons.settings,
+          const Color(0xFF546E7A), () => go(context, const SettingsPage())),
+      AppIcon('Email', 'Email', Icons.email, const Color(0xFFE53935),
+          () => soon(context, 'Email')),
+      AppIcon('Play Store', 'Play Store', Icons.shop, const Color(0xFF43A047),
+          () => soon(context, 'Play Store')),
+      AppIcon('Gallery', 'ছবি', Icons.photo_library, const Color(0xFF8E24AA),
+          () => soon(context, 'Gallery')),
+      AppIcon('Calculator', 'হিসাব', Icons.calculate, const Color(0xFFFB8C00),
+          () => go(context, const CalculatorPage())),
+      // Middle line
+      AppIcon('RS Scan', 'গাড়ি Scan', Icons.directions_car_filled,
+          const Color(0xFFD32F2F), () => go(context, const RsScanMenu()), true),
+      AppIcon('RS Mall', 'দাম ও Offer', Icons.shopping_bag,
+          const Color(0xFFEC407A), () => go(context, const OffersPage())),
+      AppIcon('Calendar', 'ক্যালেন্ডার', Icons.calendar_month,
+          const Color(0xFF1E88E5), () => go(context, const CalendarPage())),
+      AppIcon('Browser', 'Browser', Icons.language, const Color(0xFF00ACC1),
+          () => soon(context, 'Browser')),
+      AppIcon('Downloads', 'Downloads', Icons.download,
+          const Color(0xFF3949AB), () => soon(context, 'Downloads')),
+      AppIcon('File Explorer', 'File', Icons.folder, const Color(0xFFFFB300),
+          () => soon(context, 'File Explorer')),
+      // Bottom line
+      AppIcon('Sound Recorder', 'Record', Icons.mic, const Color(0xFFD81B60),
+          () => soon(context, 'Sound Recorder')),
+      AppIcon('Music', 'Music', Icons.music_note, const Color(0xFF5E35B1),
+          () => soon(context, 'Music')),
+      AppIcon('Clock', 'ঘড়ি', Icons.access_time, const Color(0xFF6D4C41),
+          () => go(context, const ClockPage())),
+      AppIcon('Search', 'Code খুঁজুন', Icons.search, const Color(0xFF039BE5),
+          () => go(context, const CodeSearchPage())),
+      AppIcon('RS Tools', 'Tools', Icons.build, const Color(0xFFF4511E),
+          () => go(context, const ToolsPage())),
+      AppIcon('Quick Support', 'সাহায্য', Icons.support_agent,
+          const Color(0xFF00796B), () => go(context, const CarePage())),
+      AppIcon('Camera', 'Camera', Icons.photo_camera, const Color(0xFF455A64),
+          () => soon(context, 'Camera')),
+      AppIcon('RS Viewer', 'পুরান Scan', Icons.visibility,
+          const Color(0xFF7CB342), () => app.openTab(2)),
+      AppIcon('RS Scope', 'Scope', Icons.show_chart, const Color(0xFF283593),
+          () => soon(context, 'RS Scope')),
+    ];
+
+    final link = app.link;
+    final on = link != null && !link.isDemo;
+
+    return Container(
+      decoration: blueBackground,
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+          children: [
+            Row(children: [
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ShaderMask(
+                        shaderCallback: (r) => const LinearGradient(colors: [
+                          Colors.redAccent,
+                          Colors.orangeAccent,
+                          Colors.yellow,
+                          Colors.greenAccent,
+                          Colors.cyanAccent,
+                          Colors.purpleAccent,
+                        ]).createShader(r),
+                        child: const Text('RS Auto Scan',
+                            style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white)),
+                      ),
+                      Text(app.garage.isEmpty ? 'গাড়ির Scanner' : app.garage,
+                          style: const TextStyle(
+                              fontSize: 14, color: Colors.white70)),
+                    ]),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                    color: Colors.black38,
+                    borderRadius: BorderRadius.circular(20)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(on ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
+                      size: 18,
+                      color: on ? Colors.greenAccent : Colors.redAccent),
+                  const SizedBox(width: 6),
+                  Text(on ? 'VCI Connected' : 'VCI নেই',
+                      style: const TextStyle(fontSize: 13)),
+                ]),
+              ),
+            ]),
+            if (app.car != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text('গাড়ি: ${app.car!.title}',
+                    style: const TextStyle(fontSize: 14, color: kYellow)),
+              ),
+            const SizedBox(height: 16),
+            GridView.count(
+              crossAxisCount: 4,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 4,
+              childAspectRatio: 0.66,
+              children: [
+                for (int i = 0; i < apps.length; i++)
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: Duration(milliseconds: 300 + i * 40),
+                    curve: Curves.easeOutBack,
+                    builder: (context, v, child) =>
+                        Transform.scale(scale: v, child: child),
+                    child: tile(apps[i]),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// PART 2: RS SCAN MAIN MENU (6 big apps)
+// -------------------------------------------------------------
+class RsScanMenu extends StatelessWidget {
+  const RsScanMenu({super.key});
+
+  Widget tile(BuildContext context, String name, String bn, IconData icon,
+      Color color, Widget page,
+      [Color iconColor = Colors.white]) {
+    return Pop(
+      onTap: () => go(context, page),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+          width: 96,
+          height: 96,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color.lerp(color, Colors.white, .3)!, color],
+            ),
+            borderRadius: BorderRadius.circular(26),
+            boxShadow: const [
+              BoxShadow(
+                  color: Colors.black45, blurRadius: 10, offset: Offset(0, 5))
+            ],
+          ),
+          child: Icon(icon, size: 52, color: iconColor),
+        ),
+        const SizedBox(height: 8),
+        Text(name,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+                fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+        Text(bn,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: Colors.white70)),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('RS Scan'),
+          backgroundColor: const Color(0xFF0B3A82)),
+      body: Container(
+        decoration: blueBackground,
+        child: SafeArea(
+          child: GridView.count(
+            crossAxisCount: 3,
+            padding: const EdgeInsets.all(14),
+            mainAxisSpacing: 24,
+            crossAxisSpacing: 6,
+            childAspectRatio: 0.72,
+            children: [
+              tile(context, 'Diagnostics', 'গাড়ি Scan', Icons.directions_car_filled,
+                  const Color(0xFFD32F2F), const CompanyListPage()),
+              tile(context, 'Service', 'Oil / Brake Reset', Icons.build,
+                  const Color(0xFFF57C00), const ServicePage()),
+              tile(context, 'ADAS', 'Camera / Sensor', Icons.sensors,
+                  const Color(0xFF1976D2), const AdasPage()),
+              tile(context, 'Shop Manager', 'Customer ও History',
+                  Icons.assignment, const Color(0xFFFFC107),
+                  const ShopManagerPage(), Colors.black87),
+              tile(context, 'Settings', 'ভাষা, Wifi, Update', Icons.settings,
+                  Colors.white, const SettingsPage(), Colors.blueGrey),
+              tile(context, 'Update', 'নতুন খবর', Icons.system_update_alt,
+                  const Color(0xFF2E7D32), const UpdatePage()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// PART 3: COMPANY LIST (round logos, tabs, search)
+// -------------------------------------------------------------
+const List<String> companyOrder = [
+  'EOBD', 'Toyota', 'Nissan', 'Honda', 'Mitsubishi', 'Hyundai', 'BMW',
+  'Mazda', 'Ford', 'Lexus', 'Kia', 'Suzuki', 'Daihatsu', 'Mercedes',
+  'BYD Electric', 'MG Electric',
+];
+
+const Map<String, List<String>> regionOf = {
+  'America': ['Ford'],
+  'Europe': ['BMW', 'Mercedes'],
+  'Asia': [
+    'Toyota', 'Nissan', 'Honda', 'Mitsubishi', 'Hyundai', 'Mazda', 'Lexus',
+    'Kia', 'Suzuki', 'Daihatsu',
+  ],
+  'China': ['BYD Electric', 'MG Electric'],
+};
+
+List<Brand> brandsByNames(List<String> names) => [
+      for (final n in names)
+        for (final b in brands)
+          if (b.name == n) b,
+    ];
+
+class CompanyListPage extends StatefulWidget {
+  const CompanyListPage({super.key});
+  @override
+  State<CompanyListPage> createState() => _CompanyListPageState();
+}
+
+class _CompanyListPageState extends State<CompanyListPage> {
+  static const tabs = ['All', 'History', 'America', 'Europe', 'Asia', 'China'];
+  int tab = 0;
+  String q = '';
+
+  List<Brand> shown() {
+    List<Brand> list;
+    if (tab == 0) {
+      list = brandsByNames(companyOrder);
+    } else if (tab == 1) {
+      list = brandsByNames(app.recentBrands);
+    } else {
+      list = brandsByNames(regionOf[tabs[tab]] ?? []);
+    }
+    final s = q.trim().toLowerCase();
+    if (s.isNotEmpty) {
+      list = list.where((b) => b.name.toLowerCase().contains(s)).toList();
+    }
+    return list;
+  }
+
+  Widget logo(Brand b) {
+    return Container(
+      width: 78,
+      height: 78,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: RadialGradient(
+            colors: [Color.lerp(b.color, Colors.white, .35)!, b.color]),
+        border: Border.all(color: Colors.white, width: 3),
+        boxShadow: const [
+          BoxShadow(color: Colors.black45, blurRadius: 8, offset: Offset(0, 4))
+        ],
+      ),
+      child: Center(
+        child: Text(b.name == 'EOBD' ? 'OBD' : b.name.substring(0, 1),
+            style: TextStyle(
+                fontSize: b.name == 'EOBD' ? 24 : 32,
+                fontWeight: FontWeight.w900,
+                color: Colors.white)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = shown();
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('Diagnostics - গাড়ির কোম্পানি'),
+          backgroundColor: const Color(0xFF0B3A82)),
+      body: Container(
+        decoration: blueBackground,
+        child: SafeArea(
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+              child: TextField(
+                style: const TextStyle(color: Colors.black),
+                onChanged: (v) => setState(() => q = v),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: Colors.white,
+                  hintText: 'Search',
+                  prefixIcon: const Icon(Icons.search),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(30),
+                      borderSide: BorderSide.none),
+                ),
+              ),
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(children: [
+                for (int i = 0; i < tabs.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: ChoiceChip(
+                      label: Text(tabs[i],
+                          style: const TextStyle(fontSize: 16)),
+                      selected: tab == i,
+                      selectedColor: kOrange,
+                      onSelected: (_) => setState(() => tab = i),
+                    ),
+                  ),
+              ]),
+            ),
+            Expanded(
+              child: list.isEmpty
+                  ? Center(
+                      child: Text(
+                          tab == 1
+                              ? 'এখনো কোনো গাড়ি বাছা হয়নি'
+                              : 'কিছু পাওয়া যায়নি',
+                          style: const TextStyle(fontSize: 18)))
+                  : GridView.count(
+                      crossAxisCount: 3,
+                      padding: const EdgeInsets.all(14),
+                      mainAxisSpacing: 18,
+                      crossAxisSpacing: 6,
+                      childAspectRatio: 0.8,
+                      children: [
+                        for (final b in list)
+                          Pop(
+                            onTap: () {
+                              app.addRecent(b.name);
+                              go(context, ModeSelectPage(b));
+                            },
+                            child: Column(children: [
+                              logo(b),
+                              const SizedBox(height: 6),
+                              Text(b.name,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white)),
+                              if (b.name == 'EOBD')
+                                const Text('সব গাড়ির জন্য',
+                                    style: TextStyle(
+                                        fontSize: 11, color: Colors.white70)),
+                            ]),
+                          ),
+                      ],
+                    ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// PART 4: HOW TO SCAN (3 options)
+// -------------------------------------------------------------
+class ModeSelectPage extends StatelessWidget {
+  final Brand brand;
+  const ModeSelectPage(this.brand, {super.key});
+
+  Widget option(BuildContext context, String title, String bn, IconData icon,
+      Color color, Widget page) {
+    return Pop(
+      onTap: () => go(context, page),
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+              colors: [Color.lerp(color, Colors.white, .25)!, color]),
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: const [
+            BoxShadow(color: Colors.black45, blurRadius: 8, offset: Offset(0, 4))
+          ],
+        ),
+        child: Row(children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: const BoxDecoration(
+                color: Colors.white24, shape: BoxShape.circle),
+            child: Icon(icon, size: 36, color: Colors.white),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Text(bn,
+                      style: const TextStyle(fontSize: 15, height: 1.3)),
+                ]),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: Text(brand.name), backgroundColor: brand.color),
+      body: Container(
+        decoration: blueBackground,
+        child: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(16), children: [
+            option(
+                context,
+                'Automatic Selection',
+                'Auto - গাড়ি নিজে নিজে চিনবে। Adapter দিয়ে VIN পড়বে।',
+                Icons.auto_awesome,
+                const Color(0xFFD32F2F),
+                VinPage(brand, null)),
+            option(
+                context,
+                'Manual Selection',
+                'হাতে মডেল বাছবেন। যেমন Allion / Axio / Aqua।',
+                Icons.touch_app,
+                const Color(0xFFF57C00),
+                ModelPage(brand)),
+            option(
+                context,
+                'System Selection',
+                'শুধু একটা System বাছবেন। Engine / ABS / Airbag / Hybrid।',
+                Icons.account_tree,
+                const Color(0xFF1565C0),
+                SystemSelectPage(brand)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// PART 5: VIN / CHASSIS NUMBER
+// -------------------------------------------------------------
+class VinPage extends StatefulWidget {
+  final Brand brand;
+  final Car? car; // null = Automatic Selection
+  const VinPage(this.brand, this.car, {super.key});
+  @override
+  State<VinPage> createState() => _VinPageState();
+}
+
+class _VinPageState extends State<VinPage> {
+  final vin = TextEditingController();
+  final yearBox = TextEditingController();
+  late String fuel = guessFuel(widget.brand.name, '');
+  bool busy = false;
+
+  @override
+  void dispose() {
+    vin.dispose();
+    yearBox.dispose();
+    super.dispose();
+  }
+
+  Future<void> read() async {
+    setState(() => busy = true);
+    try {
+      if (app.link == null || app.link!.isDemo) {
+        await connectAdapter(context, () {});
+        if (!mounted) return;
+      }
+      final link = app.link;
+      if (link == null || link.isDemo) {
+        showMessage(context,
+            'Adapter connect হয়নি। আগে Bluetooth connect করুন, অথবা VIN হাতে লিখুন।');
+        return;
+      }
+      final v = await link.readVin();
+      if (!mounted) return;
+      setState(() => vin.text = v);
+      showMessage(context, 'VIN পাওয়া গেছে ✅');
+    } catch (e) {
+      if (mounted) showMessage(context, 'VIN পড়া যায়নি: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> ok() async {
+    final text = vin.text.trim().toUpperCase();
+    Car base;
+    if (widget.car != null) {
+      base = widget.car!;
+    } else {
+      var y = int.tryParse(yearBox.text.trim()) ?? DateTime.now().year;
+      if (y < 2000 || y > DateTime.now().year + 1) y = DateTime.now().year;
+      base = Car(widget.brand.name, 'Auto', fuel, y);
+    }
+    final plate = [base.plate, text].where((s) => s.isNotEmpty).join(' / ');
+    final car = Car(base.brand, base.model, base.fuel, base.year, plate);
+    if (text.isNotEmpty) await app.addVin(text);
+    if (!mounted) return;
+    app.autoAction = 'scan';
+    app.selectCar(car);
+    final nav = Navigator.of(context);
+    if (app.link!.isDemo) {
+      nav.push(MaterialPageRoute(builder: (_) => const ConnectPage()));
+    } else {
+      nav.popUntil((r) => r.isFirst);
+      app.openTab(1);
+    }
+  }
+
+  Widget bigKey(String text, IconData icon, Color color, VoidCallback onTap) {
+    return Expanded(
+      child: SizedBox(
+        height: 60,
+        child: ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+              backgroundColor: color,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16))),
+          onPressed: onTap,
+          icon: Icon(icon),
+          label: Text(text,
+              style:
+                  const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('VIN / Chassis Number'),
+          backgroundColor: widget.brand.color),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Text(widget.car?.title ?? '${widget.brand.name} - Auto',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 16, color: Colors.white70)),
+          const SizedBox(height: 10),
+          const Text('VIN লিখুন অথবা Read চাপুন',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 14),
+          TextField(
+            controller: vin,
+            textCapitalization: TextCapitalization.characters,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 24, letterSpacing: 2),
+            decoration: const InputDecoration(
+                hintText: 'ZVW40-0015820', border: OutlineInputBorder()),
+          ),
+          if (widget.car == null) ...[
+            heading('Fuel Type'),
+            Wrap(spacing: 10, children: [
+              for (final f in ['Petrol', 'Hybrid', 'Electric'])
+                ChoiceChip(
+                  label: Text(f, style: const TextStyle(fontSize: 17)),
+                  selected: fuel == f,
+                  selectedColor: widget.brand.color,
+                  onSelected: (_) => setState(() => fuel = f),
+                ),
+            ]),
+            const SizedBox(height: 12),
+            TextField(
+              controller: yearBox,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                  labelText: 'সাল (ইচ্ছা হলে, যেমন 2018)',
+                  border: OutlineInputBorder()),
+            ),
+          ],
+          heading('আগের VIN'),
+          if (app.vins.isEmpty)
+            const Text('এখনো কোনো VIN নেই',
+                style: TextStyle(fontSize: 16, color: Colors.white70)),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final v in app.vins)
+              ActionChip(
+                label: Text(v, style: const TextStyle(fontSize: 16)),
+                onPressed: () => setState(() => vin.text = v),
+              ),
+          ]),
+          const SizedBox(height: 20),
+          if (busy)
+            const Center(child: CircularProgressIndicator())
+          else
+            Row(children: [
+              bigKey('Read', Icons.download, kBlue, read),
+              const SizedBox(width: 8),
+              bigKey('OK', Icons.check, const Color(0xFF2E7D32), ok),
+              const SizedBox(width: 8),
+              bigKey('ESC', Icons.close, Colors.red.shade700, () {
+                app.autoAction = null;
+                Navigator.pop(context);
+              }),
+            ]),
+          const SizedBox(height: 12),
+          infoBox(
+              'Read: Adapter দিয়ে গাড়ি থেকে VIN পড়ে। সব গাড়ি VIN দেয় না, তখন হাতে লিখুন।\nOK: Scan শুরু হবে। VIN না থাকলেও OK চাপা যায়।\nESC: ফিরে যাবে।',
+              const Color(0xFF263859)),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// SYSTEM SELECTION (Engine / ABS / Airbag / Hybrid ...)
+// -------------------------------------------------------------
+class SystemSelectPage extends StatefulWidget {
+  final Brand brand;
+  const SystemSelectPage(this.brand, {super.key});
+  @override
+  State<SystemSelectPage> createState() => _SystemSelectPageState();
+}
+
+class _SystemSelectPageState extends State<SystemSelectPage> {
+  late String fuel = guessFuel(widget.brand.name, '');
+
+  void pick(String action) {
+    final car =
+        Car(widget.brand.name, 'System Scan', fuel, DateTime.now().year);
+    app.autoAction = action;
+    app.selectCar(car);
+    final nav = Navigator.of(context);
+    if (app.link!.isDemo) {
+      nav.push(MaterialPageRoute(builder: (_) => const ConnectPage()));
+    } else {
+      nav.popUntil((r) => r.isFirst);
+      app.openTab(1);
+    }
+  }
+
+  Widget row(String title, String bn, IconData icon, Color color,
+      VoidCallback onTap) {
+    return Pop(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: color, borderRadius: BorderRadius.circular(18)),
+        child: Row(children: [
+          Icon(icon, size: 34, color: Colors.white),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          fontSize: 19, fontWeight: FontWeight.bold)),
+                  Text(bn, style: const TextStyle(fontSize: 14)),
+                ]),
+          ),
+          const Icon(Icons.chevron_right),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: Text('${widget.brand.name} - System'),
+          backgroundColor: widget.brand.color),
+      body: Container(
+        decoration: blueBackground,
+        child: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(16), children: [
+            const Text('Fuel Type', style: TextStyle(fontSize: 18)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 10, children: [
+              for (final f in ['Petrol', 'Hybrid', 'Electric'])
+                ChoiceChip(
+                  label: Text(f, style: const TextStyle(fontSize: 17)),
+                  selected: fuel == f,
+                  selectedColor: kOrange,
+                  onSelected: (_) => setState(() => fuel = f),
+                ),
+            ]),
+            const SizedBox(height: 10),
+            row('Engine', 'ইঞ্জিন Code পড়া ও Clear', Icons.settings,
+                const Color(0xFFD32F2F), () => pick('scan')),
+            if (fuel != 'Petrol')
+              row('Hybrid / EV Battery', 'Battery ও HV এর অবস্থা',
+                  Icons.battery_charging_full, const Color(0xFF2E7D32),
+                  () => pick('hybrid')),
+            row('ABS / Brake', 'শুধু পড়া ও গাইড', Icons.album,
+                const Color(0xFFC62828), () => pick('abs')),
+            if (fuel != 'Electric')
+              row('CVT / Transmission', 'শুধু পড়া ও গাইড', Icons.settings_applications,
+                  const Color(0xFFE65100), () => pick('cvt')),
+            row('Airbag (SRS)', 'কি করবেন, কি করবেন না',
+                Icons.health_and_safety, const Color(0xFF6A1B9A),
+                () => go(context, const AirbagPage())),
+            row('Live Data', 'RPM, তাপ, Voltage সরাসরি', Icons.speed,
+                const Color(0xFF00838F), () => pick('live')),
+            if (fuel != 'Electric')
+              row('Cylinder Mode 06 (Raw)', 'Misfire এর কাঁচা data',
+                  Icons.local_fire_department, const Color(0xFF8D6E63),
+                  () => pick('mode06')),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// AIRBAG (information only, this app cannot read the airbag module)
+// -------------------------------------------------------------
+class AirbagPage extends StatelessWidget {
+  const AirbagPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Airbag (SRS)')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          infoBox(
+              'এই App Airbag module পড়তে পারে না। সাধারণ OBD Scan শুধু Engine এর code পড়ে। Airbag এর code পড়তে আলাদা Airbag scanner লাগে।',
+              const Color(0xFF5A4300)),
+          heading('নিরাপত্তা (খুব জরুরি)'),
+          infoBox(
+              '১. Airbag এর হলুদ তার বা connector এ হাত দেবেন না।\n২. Airbag connector এ Multimeter বা test light লাগাবেন না।\n৩. Battery খুলে গাড়ির Manual অনুযায়ী কিছুক্ষণ অপেক্ষা করে তারপর কাজ করুন।\n৪. Airbag সবসময় ঠিকমতো না ফাটলে বিপদ হতে পারে, তাই আন্দাজে কাজ করবেন না।',
+              const Color(0xFF8B0000)),
+          heading('Airbag বাতি জ্বললে আগে দেখুন'),
+          stepCard(1, 'Battery ভোল্টেজ ঠিক আছে কি', kBlue),
+          stepCard(2, 'সিটের নিচের connector ঢিলা কি (সিটে হাত দেওয়ার আগে Battery খুলুন)', kBlue),
+          stepCard(3, 'Seat belt buckle ঠিকমতো লাগছে কি', kBlue),
+          stepCard(4, 'সমস্যা না মিটলে Airbag scanner আছে এমন দোকানে পাঠান', kBlue),
+          BigButton('Code খুঁজুন (যেমন B1000)', Icons.search,
+              const Color(0xFF039BE5),
+              () => go(context, const CodeSearchPage())),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// SERVICE (advice only, nothing is written to the car)
+// -------------------------------------------------------------
+class ServicePage extends StatefulWidget {
+  const ServicePage({super.key});
+  @override
+  State<ServicePage> createState() => _ServicePageState();
+}
+
+class _ServicePageState extends State<ServicePage> {
+  static const items = [
+    'Engine oil',
+    'Oil filter',
+    'Air filter',
+    'Cabin (AC) filter',
+    'Spark plug',
+    'Brake oil',
+    'Coolant',
+    'Transmission / CVT oil',
+    'Tyre এর বাতাস',
+    'Battery ও terminal',
+  ];
+  final done = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('Service'),
+          backgroundColor: const Color(0xFFF57C00)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          infoBox(
+              'নিরাপত্তার জন্য এই App গাড়ির ECU তে কিছু লেখে না। তাই Reset এখানে হয় না, শুধু নিয়ম আর Checklist আছে।',
+              const Color(0xFF5A4300)),
+          heading('Oil Service Light Reset'),
+          infoBox(
+              'এই App দিয়ে Reset হয় না। অনেক গাড়িতে Dashboard এর Trip বাটন আর Ignition দিয়ে Reset হয়, কিন্তু নিয়ম মডেল ভেদে আলাদা। আপনার গাড়ির Manual দেখে করুন।',
+              const Color(0xFF37474F)),
+          heading('Brake Pad / EPB'),
+          infoBox(
+              'Electronic Parking Brake (EPB) এর Pad বদলাতে Scanner এর Service mode লাগে। ভুল করলে Brake এর ক্ষতি হতে পারে, তাই এই App এ নেই।',
+              const Color(0xFF37474F)),
+          heading('Service Checklist'),
+          const Text('কাজ শেষ হলে টিক দিন (এটা সেভ হয় না)',
+              style: TextStyle(fontSize: 15, color: Colors.white70)),
+          for (final s in items)
+            CheckboxListTile(
+              value: done.contains(s),
+              title: Text(s, style: const TextStyle(fontSize: 18)),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  done.add(s);
+                } else {
+                  done.remove(s);
+                }
+              }),
+            ),
+          BigButton('Scan করে Code দেখুন', Icons.search, kBlue,
+              () => go(context, const CompanyListPage())),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// ADAS (information only)
+// -------------------------------------------------------------
+class AdasPage extends StatelessWidget {
+  const AdasPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('ADAS'),
+          backgroundColor: const Color(0xFF1976D2)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          heading('ADAS কি'),
+          infoBox(
+              'গাড়ির সামনের Camera আর Radar sensor, যেগুলো Lane keep, Auto brake, Cruise control এর মতো কাজে সাহায্য করে।',
+              const Color(0xFF263859)),
+          heading('Calibration কখন লাগে'),
+          infoBox(
+              '• Windscreen বদলালে\n• Camera বা Radar খুললে\n• Bumper এ Accident হলে\n• Wheel alignment করার পর\n• Suspension এর কাজ করলে',
+              const Color(0xFF263859)),
+          heading('এই App এ Calibration হয় না'),
+          infoBox(
+              'Calibration এ বিশেষ Target board, সমতল জায়গা আর Factory scanner লাগে। ভুল Calibration নিরাপত্তার ঝুঁকি তৈরি করে। তাই এই version এ শুধু তথ্য আর Checklist আছে।',
+              const Color(0xFF8B0000)),
+          heading('আগে এগুলো দেখুন'),
+          stepCard(1, 'Tyre এর বাতাস ঠিক আছে কি', kBlue),
+          stepCard(2, 'Wheel alignment ঠিক আছে কি', kBlue),
+          stepCard(3, 'Windscreen ও Camera lens পরিষ্কার কি', kBlue),
+          stepCard(4, 'Battery ভোল্টেজ ভালো কি', kBlue),
+          stepCard(5, 'সব ঠিক থাকলেও বাতি জ্বললে ADAS scanner আছে এমন দোকানে পাঠান', kBlue),
+          BigButton('Code খুঁজুন (C / U code)', Icons.search,
+              const Color(0xFF039BE5),
+              () => go(context, const CodeSearchPage())),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// V9: SHOP MANAGER (customers are saved only on this phone)
+// -------------------------------------------------------------
+String dateText(DateTime n) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(n.day)}/${two(n.month)}/${n.year}';
+}
+
+Future<List<Map<String, dynamic>>> loadCustomers() async {
+  try {
+    final text = await Store.read('customers');
+    if (text == null) return [];
+    return (jsonDecode(text) as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  } catch (e) {
+    debugPrint('Customers load failed: $e');
+    return [];
+  }
+}
+
+Future<void> saveCustomers(List<Map<String, dynamic>> list) async {
+  try {
+    await Store.write('customers', jsonEncode(list));
+  } catch (e) {
+    debugPrint('Customers save failed: $e');
+  }
+}
+
+class ShopManagerPage extends StatelessWidget {
+  const ShopManagerPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('Shop Manager'),
+          backgroundColor: const Color(0xFFFFA000)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          infoBox(
+              'কাস্টমারের নাম, ফোন, গাড়ি আর আগের কাজ এখানে থাকবে। সব তথ্য শুধু আপনার phone এ save হয়। App মুছে ফেললে তথ্যও চলে যাবে।',
+              const Color(0xFF263859)),
+          BigButton('নতুন কাস্টমার', Icons.person_add, kBlue,
+              () => go(context, const AddCustomerPage())),
+          BigButton('পুরান কাস্টমার', Icons.people, kOrange,
+              () => go(context, const CustomerListPage())),
+          BigButton('Customer Care Chat', Icons.support_agent,
+              const Color(0xFF2E7D32), () => go(context, const CarePage())),
+          BigButton('শেষ ২০টা Scan', Icons.history, const Color(0xFF6A1B9A),
+              () {
+            Navigator.popUntil(context, (r) => r.isFirst);
+            app.openTab(2);
+          }),
+        ]),
+      ),
+    );
+  }
+}
+
+class AddCustomerPage extends StatefulWidget {
+  const AddCustomerPage({super.key});
+  @override
+  State<AddCustomerPage> createState() => _AddCustomerPageState();
+}
+
+class _AddCustomerPageState extends State<AddCustomerPage> {
+  final nameBox = TextEditingController();
+  final phoneBox = TextEditingController();
+  late final carBox = TextEditingController(text: app.car?.title ?? '');
+  final vinBox = TextEditingController();
+  final problemBox = TextEditingController();
+  final codeBox = TextEditingController();
+  final costBox = TextEditingController();
+
+  @override
+  void dispose() {
+    nameBox.dispose();
+    phoneBox.dispose();
+    carBox.dispose();
+    vinBox.dispose();
+    problemBox.dispose();
+    codeBox.dispose();
+    costBox.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    final name = nameBox.text.trim();
+    if (name.isEmpty) {
+      showMessage(context, 'আগে কাস্টমারের নাম লিখুন');
+      return;
+    }
+    final list = await loadCustomers();
+    list.insert(0, {
+      'name': name,
+      'phone': phoneBox.text.trim(),
+      'car': carBox.text.trim(),
+      'vin': vinBox.text.trim(),
+      'visits': [
+        {
+          'date': dateText(DateTime.now()),
+          'problem': problemBox.text.trim(),
+          'codes': codeBox.text.trim(),
+          'cost': costBox.text.trim(),
+        }
+      ],
+    });
+    await saveCustomers(list);
+    if (!mounted) return;
+    showMessage(context, 'Save হয়েছে ✅');
+    Navigator.pop(context);
+  }
+
+  Widget field(String label, TextEditingController c,
+      [TextInputType type = TextInputType.text]) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: c,
+        keyboardType: type,
+        style: const TextStyle(fontSize: 18),
+        decoration:
+            InputDecoration(labelText: label, border: const OutlineInputBorder()),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('নতুন কাস্টমার')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          field('নাম', nameBox),
+          field('ফোন', phoneBox, TextInputType.phone),
+          field('গাড়ির মডেল', carBox),
+          field('VIN / Chassis', vinBox),
+          field('সমস্যা কি', problemBox),
+          field('Code (থাকলে)', codeBox),
+          TextButton.icon(
+            onPressed: () => setState(() => codeBox.text = app.history.isEmpty
+                ? ''
+                : app.history.first.codes.join(', ')),
+            icon: const Icon(Icons.download),
+            label: const Text('শেষ Scan এর Code বসান'),
+          ),
+          field('কত টাকা নিছেন', costBox, TextInputType.number),
+          BigButton('Save করুন', Icons.save, kBlue, save),
+        ]),
+      ),
+    );
+  }
+}
+
+class CustomerListPage extends StatefulWidget {
+  const CustomerListPage({super.key});
+  @override
+  State<CustomerListPage> createState() => _CustomerListPageState();
+}
+
+class _CustomerListPageState extends State<CustomerListPage> {
+  List<Map<String, dynamic>> list = [];
+  bool loaded = false;
+  String q = '';
+
+  @override
+  void initState() {
+    super.initState();
+    reload();
+  }
+
+  Future<void> reload() async {
+    final l = await loadCustomers();
+    if (!mounted) return;
+    setState(() {
+      list = l;
+      loaded = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = q.trim().toLowerCase();
+    final shown = [
+      for (int i = 0; i < list.length; i++)
+        if (s.isEmpty ||
+            '${list[i]['name']} ${list[i]['phone']} ${list[i]['car']} ${list[i]['vin']}'
+                .toLowerCase()
+                .contains(s))
+          i
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('পুরান কাস্টমার')),
+      body: SafeArea(
+        child: !loaded
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(padding: const EdgeInsets.all(14), children: [
+                TextField(
+                  onChanged: (v) => setState(() => q = v),
+                  decoration: const InputDecoration(
+                      hintText: 'নাম, ফোন বা গাড়ি দিয়ে খুঁজুন',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                if (shown.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(30),
+                    child: Center(
+                        child: Text('কোনো কাস্টমার নেই',
+                            style: TextStyle(fontSize: 18))),
+                  ),
+                for (final i in shown)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.person, size: 36),
+                      title: Text('${list[i]['name']}',
+                          style: const TextStyle(fontSize: 19)),
+                      subtitle: Text(
+                          '${list[i]['car']}\n${list[i]['phone']}',
+                          style: const TextStyle(fontSize: 15)),
+                      isThreeLine: true,
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => CustomerDetailPage(i)));
+                        reload();
+                      },
+                    ),
+                  ),
+              ]),
+      ),
+    );
+  }
+}
+
+class CustomerDetailPage extends StatefulWidget {
+  final int index;
+  const CustomerDetailPage(this.index, {super.key});
+  @override
+  State<CustomerDetailPage> createState() => _CustomerDetailPageState();
+}
+
+class _CustomerDetailPageState extends State<CustomerDetailPage> {
+  List<Map<String, dynamic>> list = [];
+  Map<String, dynamic>? c;
+
+  @override
+  void initState() {
+    super.initState();
+    reload();
+  }
+
+  Future<void> reload() async {
+    final l = await loadCustomers();
+    if (!mounted) return;
+    setState(() {
+      list = l;
+      c = widget.index < l.length ? l[widget.index] : null;
+    });
+  }
+
+  List<Map<String, dynamic>> visits() => [
+        for (final v in (c?['visits'] as List? ?? []))
+          Map<String, dynamic>.from(v as Map)
+      ];
+
+  int total() {
+    var sum = 0;
+    for (final v in visits()) {
+      sum += int.tryParse(
+              '${v['cost']}'.replaceAll(RegExp(r'[^0-9]'), '')) ??
+          0;
+    }
+    return sum;
+  }
+
+  Future<void> addVisit() async {
+    final p = TextEditingController();
+    final code = TextEditingController();
+    final t = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('নতুন Visit'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+                controller: p,
+                decoration: const InputDecoration(labelText: 'সমস্যা')),
+            TextField(
+                controller: code,
+                decoration: const InputDecoration(labelText: 'Code (থাকলে)')),
+            TextField(
+                controller: t,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'কত টাকা নিছেন')),
+          ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const Text('বাদ')),
+          TextButton(
+              onPressed: () => Navigator.pop(d, true),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true || c == null) return;
+    final v = visits();
+    v.insert(0, {
+      'date': dateText(DateTime.now()),
+      'problem': p.text.trim(),
+      'codes': code.text.trim(),
+      'cost': t.text.trim(),
+    });
+    c!['visits'] = v;
+    list[widget.index] = c!;
+    await saveCustomers(list);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> remove() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('কাস্টমার মুছবেন?'),
+        content: const Text('এই কাস্টমারের সব তথ্য মুছে যাবে।'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const Text('না')),
+          TextButton(
+              onPressed: () => Navigator.pop(d, true),
+              child: const Text('হ্যাঁ, মুছুন')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    if (widget.index < list.length) list.removeAt(widget.index);
+    await saveCustomers(list);
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cust = c;
+    if (cust == null) {
+      return Scaffold(
+          appBar: AppBar(title: const Text('কাস্টমার')),
+          body: const Center(child: CircularProgressIndicator()));
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text('${cust['name']}')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          infoBox(
+              'ফোন: ${cust['phone']}\nগাড়ি: ${cust['car']}\nVIN: ${cust['vin']}',
+              const Color(0xFF263859)),
+          infoBox('মোট নিছেন: ${total()} টাকা', const Color(0xFF1B5E20)),
+          heading('আগের কাজ'),
+          for (final v in visits())
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.build_circle, size: 34),
+                title: Text('${v['date']}',
+                    style: const TextStyle(fontSize: 17)),
+                subtitle: Text(
+                    'সমস্যা: ${v['problem']}\nCode: ${v['codes']}\nটাকা: ${v['cost']}',
+                    style: const TextStyle(fontSize: 15)),
+                isThreeLine: true,
+              ),
+            ),
+          BigButton('নতুন Visit যোগ করুন', Icons.add, kBlue, addVisit),
+          BigButton('কাস্টমার মুছুন', Icons.delete, Colors.red.shade700, remove),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// V9: SETTINGS and UPDATE
+// -------------------------------------------------------------
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  final garageBox = TextEditingController(text: app.garage);
+  bool busy = false;
+
+  @override
+  void dispose() {
+    garageBox.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final link = app.link;
+    final on = link != null && !link.isDemo;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.language, size: 34),
+              title: const Text('ভাষা: বাংলা ✓',
+                  style: TextStyle(fontSize: 18)),
+              subtitle: const Text('English পরের version এ আসবে'),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.wifi, size: 34),
+              title: const Text('Wifi / Internet',
+                  style: TextStyle(fontSize: 18)),
+              subtitle: const Text(
+                  'Update নিতে Phone এর WiFi বা Mobile data চালু থাকলেই হবে। Scan করতে Internet লাগে না।'),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: Icon(
+                  on ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
+                  size: 34,
+                  color: on ? Colors.greenAccent : Colors.redAccent),
+              title: Text(on ? 'Adapter: ${link?.name}' : 'Adapter connected নেই',
+                  style: const TextStyle(fontSize: 18)),
+              subtitle: Text(on ? 'Connected' : 'PIN: 1234 অথবা 0000'),
+            ),
+          ),
+          if (busy)
+            const Center(child: CircularProgressIndicator())
+          else if (on)
+            BigButton('Adapter Disconnect', Icons.link_off, Colors.blueGrey,
+                () async {
+              await app.disconnect();
+              if (mounted) setState(() {});
+            })
+          else
+            BigButton('Bluetooth Connect করুন', Icons.bluetooth, kBlue,
+                () async {
+              setState(() => busy = true);
+              await connectAdapter(context, () {});
+              if (mounted) setState(() => busy = false);
+            }),
+          const SizedBox(height: 10),
+          TextField(
+            controller: garageBox,
+            style: const TextStyle(fontSize: 20),
+            decoration: const InputDecoration(
+                labelText: 'Garage এর নাম', border: OutlineInputBorder()),
+          ),
+          BigButton('Save করুন', Icons.save, kBlue, () {
+            app.saveGarage(garageBox.text.trim());
+            showMessage(context, 'Save হয়েছে');
+          }),
+          BigButton('Update', Icons.system_update_alt, const Color(0xFF2E7D32),
+              () => go(context, const UpdatePage())),
+          BigButton('Scan করার নিয়ম', Icons.menu_book,
+              const Color(0xFF6A1B9A), () => go(context, const GuidePage())),
+          const SizedBox(height: 10),
+          const Text('RS Auto Scan v9', textAlign: TextAlign.center),
+        ]),
+      ),
+    );
+  }
+}
+
+class UpdatePage extends StatefulWidget {
+  const UpdatePage({super.key});
+  @override
+  State<UpdatePage> createState() => _UpdatePageState();
+}
+
+class _UpdatePageState extends State<UpdatePage> {
+  bool busy = false;
+
+  Future<void> update() async {
+    setState(() => busy = true);
+    final ok = await downloadUpdate();
+    if (!mounted) return;
+    setState(() => busy = false);
+    showMessage(context, ok ? 'Update হয়েছে ✅' : 'এখন কোনো update পাওয়া যায়নি');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('Update'),
+          backgroundColor: const Color(0xFF2E7D32)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          infoBox('RS Auto Scan v9', const Color(0xFF263859)),
+          heading('Notice'),
+          infoBox(
+              notice.isEmpty
+                  ? 'এখন কোনো নতুন Notice নেই। Update আসলে Admin এখানে জানিয়ে দেবে।'
+                  : '📢 $notice',
+              notice.isEmpty ? const Color(0xFF37474F) : const Color(0xFF8B0000)),
+          infoBox(
+              'App এ আছে: ${knownCodes().length} টা code এর বিস্তারিত।\nOnline থেকে এসেছে: ${extraCodes.length} টা বাড়তি code।',
+              const Color(0xFF37474F)),
+          if (busy)
+            const Center(child: CircularProgressIndicator())
+          else
+            BigButton('Update নিন', Icons.system_update_alt,
+                const Color(0xFF2E7D32), update),
+        ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// V9: SMALL TOOLS (Calculator, Clock, Calendar, Code search, RS Tools)
+// -------------------------------------------------------------
+class CalculatorPage extends StatefulWidget {
+  const CalculatorPage({super.key});
+  @override
+  State<CalculatorPage> createState() => _CalculatorPageState();
+}
+
+class _CalculatorPageState extends State<CalculatorPage> {
+  String shown = '0';
+  double? first;
+  String? op;
+  bool fresh = true;
+
+  double apply(double a, String o, double b) {
+    if (o == '+') return a + b;
+    if (o == '-') return a - b;
+    if (o == '×') return a * b;
+    return b == 0 ? double.nan : a / b;
+  }
+
+  String fmt(double v) {
+    if (v.isNaN || v.isInfinite) return 'Error';
+    var s = v.toStringAsFixed(4);
+    if (s.contains('.')) {
+      s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    }
+    return s;
+  }
+
+  void press(String k) {
+    setState(() {
+      if (RegExp(r'^[0-9.]$').hasMatch(k)) {
+        if (fresh) {
+          shown = k == '.' ? '0.' : k;
+          fresh = false;
+        } else if (!(k == '.' && shown.contains('.'))) {
+          shown += k;
+        }
+      } else if (k == 'C') {
+        shown = '0';
+        first = null;
+        op = null;
+        fresh = true;
+      } else {
+        final cur = double.tryParse(shown) ?? 0;
+        if (first != null && op != null && !fresh) {
+          first = apply(first!, op!, cur);
+          shown = fmt(first!);
+        } else {
+          first = cur;
+        }
+        fresh = true;
+        if (k == '=') {
+          op = null;
+          first = null;
+        } else {
+          op = k;
+        }
+      }
+    });
+  }
+
+  Widget key(String k) {
+    final isOp = '÷×-+='.contains(k);
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(5),
+        child: SizedBox(
+          height: 70,
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: isOp
+                    ? kOrange
+                    : k == 'C'
+                        ? Colors.red.shade700
+                        : const Color(0xFF263859),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16))),
+            onPressed: () => press(k),
+            child: Text(k,
+                style:
+                    const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const rows = [
+      ['7', '8', '9', '÷'],
+      ['4', '5', '6', '×'],
+      ['1', '2', '3', '-'],
+      ['0', '.', 'C', '+'],
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('Calculator')),
+      body: SafeArea(
+        child: Column(children: [
+          Expanded(
+            child: Container(
+              alignment: Alignment.bottomRight,
+              padding: const EdgeInsets.all(20),
+              child: Text(shown,
+                  maxLines: 1,
+                  style: const TextStyle(
+                      fontSize: 56, fontWeight: FontWeight.bold)),
+            ),
+          ),
+          for (final r in rows) Row(children: [for (final k in r) key(k)]),
+          Row(children: [key('=')]),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  }
+}
+
+class ClockPage extends StatefulWidget {
+  const ClockPage({super.key});
+  @override
+  State<ClockPage> createState() => _ClockPageState();
+}
+
+class _ClockPageState extends State<ClockPage> {
+  Timer? timer;
+  DateTime now = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Clock')),
+      body: Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('${two(now.hour)}:${two(now.minute)}:${two(now.second)}',
+              style:
+                  const TextStyle(fontSize: 60, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          Text(dateText(now), style: const TextStyle(fontSize: 26)),
+        ]),
+      ),
+    );
+  }
+}
+
+class CalendarPage extends StatelessWidget {
+  const CalendarPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Calendar')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          child: CalendarDatePicker(
+            initialDate: DateTime.now(),
+            firstDate: DateTime(2000),
+            lastDate: DateTime(2100),
+            onDateChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// All codes that have details inside the app.
+List<String> knownCodes() =>
+    {...faultsB1.keys, ...faultsB2.keys, ...faults.keys}.toList()..sort();
+
+class CodeSearchPage extends StatefulWidget {
+  const CodeSearchPage({super.key});
+  @override
+  State<CodeSearchPage> createState() => _CodeSearchPageState();
+}
+
+class _CodeSearchPageState extends State<CodeSearchPage> {
+  final box = TextEditingController();
+  String q = '';
+
+  @override
+  void dispose() {
+    box.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = knownCodes();
+    final list = q.isEmpty ? <String>[] : all.where((c) => c.contains(q)).take(40).toList();
+    final valid = RegExp(r'^[PCBU][0-9][0-9A-F]{3}$').hasMatch(q);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Code খুঁজুন')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          TextField(
+            controller: box,
+            textCapitalization: TextCapitalization.characters,
+            style: const TextStyle(fontSize: 22),
+            onChanged: (v) => setState(() => q = v.trim().toUpperCase()),
+            decoration: const InputDecoration(
+                hintText: 'যেমন P0301',
+                prefixIcon: Icon(Icons.search),
+                border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 8),
+          Text('App এ ${all.length} টা code এর বিস্তারিত আছে',
+              style: const TextStyle(fontSize: 14, color: Colors.white70)),
+          if (valid && !list.contains(q))
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.search, size: 32),
+                title: Text(q, style: const TextStyle(fontSize: 20)),
+                subtitle: const Text('এই code এর অর্থ দেখুন'),
+                onTap: () => openDetail(context, q),
+              ),
+            ),
+          for (final c in list)
+            Card(
+              child: ListTile(
+                title: Text(c, style: const TextStyle(fontSize: 20)),
+                subtitle: Text(faultOf(c)?.problem ?? '',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                onTap: () => openDetail(context, c),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+class ToolsPage extends StatelessWidget {
+  const ToolsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('RS Tools'),
+          backgroundColor: const Color(0xFFF4511E)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          BigButton('Code খুঁজুন', Icons.search, const Color(0xFF039BE5),
+              () => go(context, const CodeSearchPage())),
+          BigButton('Scan করার নিয়ম', Icons.menu_book,
+              const Color(0xFF6A1B9A), () => go(context, const GuidePage())),
+          BigButton('Live Data', Icons.speed, const Color(0xFF00838F), () {
+            if (needCar(context)) {
+              go(context, LivePage(app.car!, app.link!));
+            }
+          }),
+          BigButton('Hybrid / EV Battery', Icons.battery_charging_full,
+              const Color(0xFF2E7D32), () {
+            if (needCar(context)) {
+              go(context, HybridPage(app.car!, app.link!));
+            }
+          }),
+          BigButton('CVT Check', Icons.settings, const Color(0xFFE65100), () {
+            if (needCar(context)) {
+              go(context, CvtPage(app.car!, app.link!));
+            }
+          }),
+          BigButton('ABS / Brake Check', Icons.album, const Color(0xFFC62828),
+              () {
+            if (needCar(context)) {
+              go(context, AbsPage(app.car!, app.link!));
+            }
+          }),
+          BigButton('Cylinder Mode 06 (Raw)', Icons.local_fire_department,
+              const Color(0xFF8D6E63), () {
+            if (needCar(context)) {
+              go(context, Mode06Page(app.link!));
+            }
+          }),
+        ]),
+      ),
+    );
+  }
 }
 
 // -------------------------------------------------------------
@@ -5267,4 +7301,4 @@ rqpEYo605etdXUaBZbUnC805+tdXUTILak+2R81pLQkRjBxzXV1Z5joBFAC0hI5/wrITAfrpuBXV1KkM
 tqSMkIcfdXV1WuUCzQ20jmCfLseW6msxKf2EHyP511dWzpv60ROX+mySLwqwOldXV2WcpjWqpcj3T8q6upeTyjsfJSeurq6uazWj
 /9k=
 ''';
-// END OF FILE - TOTAL LINES: 5270
+// END OF FILE - TOTAL LINES: 7304
