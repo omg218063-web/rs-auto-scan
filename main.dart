@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 9
+// RS AUTO SCAN - Version 10
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -37,6 +37,11 @@ class Store {
   static Future<void> write(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(key, value);
+  }
+
+  static Future<void> remove(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(key);
   }
 }
 
@@ -828,6 +833,7 @@ class RsAutoScanApp extends StatelessWidget {
     return MaterialApp(
       title: 'RS Auto Scan',
       scaffoldMessengerKey: messengerKey,
+      navigatorKey: navKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -835,7 +841,7 @@ class RsAutoScanApp extends StatelessWidget {
         colorSchemeSeed: kBlue,
         scaffoldBackgroundColor: kDark,
       ),
-      home: const MainShell(),
+      home: const GateRoot(),
     );
   }
 }
@@ -852,6 +858,9 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     app.load();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showNewNotice(context);
+    });
   }
 
   @override
@@ -2065,7 +2074,11 @@ class _ProfilePageState extends State<ProfilePage> {
         Row(children: [
           accountBox('My Activation Status', Icons.verified_user,
               const Color(0xFF2E7D32), () {
-            showMessage(context, 'Activation এখনো চালু হয়নি');
+            showMessage(
+                context,
+                licenseCode.isEmpty
+                    ? 'Activation এখনো চালু হয়নি'
+                    : 'Activation চালু ✅\nCode: ${maskCode(licenseCode)}\nচালু হয়েছে: $licenseDate');
           }),
           const SizedBox(width: 10),
           accountBox('Customer Care', Icons.support_agent, kBlue,
@@ -2080,7 +2093,7 @@ class _ProfilePageState extends State<ProfilePage> {
               const Color(0xFFE65100), () => openPage(const OffersPage())),
         ]),
         const SizedBox(height: 14),
-        const Text('RS Auto Scan v9\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v10\nv10 Activation Code\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -4116,6 +4129,27 @@ class AutelHome extends StatelessWidget {
                 ]),
               ),
             ]),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Pop(
+                  onTap: () => wifiInfo(context),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                        color: Colors.black38,
+                        borderRadius: BorderRadius.circular(20)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: const [
+                      Icon(Icons.wifi, size: 18, color: Colors.white70),
+                      SizedBox(width: 6),
+                      Text('WiFi Connect', style: TextStyle(fontSize: 13)),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
             if (app.car != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -5365,7 +5399,7 @@ class _SettingsPageState extends State<SettingsPage> {
           BigButton('Scan করার নিয়ম', Icons.menu_book,
               const Color(0xFF6A1B9A), () => go(context, const GuidePage())),
           const SizedBox(height: 10),
-          const Text('RS Auto Scan v9', textAlign: TextAlign.center),
+          const Text('RS Auto Scan v10', textAlign: TextAlign.center),
         ]),
       ),
     );
@@ -5384,6 +5418,7 @@ class _UpdatePageState extends State<UpdatePage> {
   Future<void> update() async {
     setState(() => busy = true);
     final ok = await downloadUpdate();
+    await fetchNotices();
     if (!mounted) return;
     setState(() => busy = false);
     showMessage(context, ok ? 'Update হয়েছে ✅' : 'এখন কোনো update পাওয়া যায়নি');
@@ -5397,8 +5432,10 @@ class _UpdatePageState extends State<UpdatePage> {
           backgroundColor: const Color(0xFF2E7D32)),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(14), children: [
-          infoBox('RS Auto Scan v9', const Color(0xFF263859)),
-          heading('Notice'),
+          infoBox('RS Auto Scan v10', const Color(0xFF263859)),
+          heading('Admin এর Notice'),
+          for (final n in serverNotices)
+            infoBox('📢 $n', const Color(0xFF8B0000)),
           infoBox(
               notice.isEmpty
                   ? 'এখন কোনো নতুন Notice নেই। Update আসলে Admin এখানে জানিয়ে দেবে।'
@@ -5713,6 +5750,437 @@ class ToolsPage extends StatelessWidget {
             }
           }),
         ]),
+      ),
+    );
+  }
+}
+
+// -------------------------------------------------------------
+// V10: ACTIVATION CODE (the app stays locked until a code is used)
+// The server (Render) checks the code. 1 code = 1 phone.
+// -------------------------------------------------------------
+// After you put the server on Render, write its address here, for example:
+// const String serverUrl = 'https://rs-auto-scan.onrender.com';
+const String serverUrl = '';
+
+String licenseCode = ''; // saved after a successful Unlock
+String licenseDate = '';
+List<String> serverNotices = [];
+
+final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
+
+String maskCode(String code) =>
+    code.length > 8 ? '${code.substring(0, 8)}****' : code;
+
+Future<String> deviceId() async {
+  var id = await Store.read('deviceId');
+  if (id == null || id.length < 8) {
+    final r = Random.secure();
+    id = List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join();
+    await Store.write('deviceId', id);
+  }
+  return id;
+}
+
+// Returns null when the server cannot be reached.
+Future<Map<String, dynamic>?> serverCall(String method, String path,
+    [Map<String, dynamic>? body, int seconds = 20]) async {
+  if (serverUrl.isEmpty) return null;
+  final client = HttpClient()
+    ..connectionTimeout = Duration(seconds: seconds);
+  try {
+    final uri = Uri.parse('$serverUrl$path');
+    final req =
+        method == 'POST' ? await client.postUrl(uri) : await client.getUrl(uri);
+    if (body != null) {
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(body));
+    }
+    final res = await req.close().timeout(Duration(seconds: seconds));
+    final text = await res
+        .transform(utf8.decoder)
+        .join()
+        .timeout(Duration(seconds: seconds));
+    return jsonDecode(text) as Map<String, dynamic>;
+  } catch (e) {
+    debugPrint('Server call failed: $e');
+    return null;
+  } finally {
+    client.close();
+  }
+}
+
+// Latest notices sent by the admin (null = no internet).
+Future<List<Map<String, dynamic>>?> fetchNotices() async {
+  final r = await serverCall('GET', '/api/notices');
+  if (r == null) return null;
+  final list = (r['notices'] as List?) ?? [];
+  final out = [for (final n in list) Map<String, dynamic>.from(n as Map)];
+  serverNotices = [for (final n in out) '${n['text']}'];
+  return out;
+}
+
+Future<void> showNewNotice(BuildContext context) async {
+  final list = await fetchNotices();
+  if (list == null || list.isEmpty) return;
+  final latest = list.first;
+  final seen = await Store.read('seenNotice');
+  if (seen == '${latest['id']}') return;
+  if (!context.mounted) return;
+  await showDialog(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('📢 Admin এর Notice'),
+      content: Text('${latest['text']}'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('ঠিক আছে')),
+      ],
+    ),
+  );
+  await Store.write('seenNotice', '${latest['id']}');
+}
+
+void wifiInfo(BuildContext context) {
+  showDialog(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('WiFi Connect'),
+      content: const Text(
+          'এই App এখন শুধু Bluetooth (ELM327 Classic) Adapter চালায়। WiFi Adapter পরের version এ আসবে।'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('ঠিক আছে')),
+      ],
+    ),
+  );
+}
+
+// Decides: Unlock screen or the app.
+class GateRoot extends StatefulWidget {
+  const GateRoot({super.key});
+  @override
+  State<GateRoot> createState() => _GateRootState();
+}
+
+class _GateRootState extends State<GateRoot> with WidgetsBindingObserver {
+  bool loading = true;
+  bool unlocked = false;
+  String message = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    start();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && unlocked) recheck();
+  }
+
+  Future<void> start() async {
+    try {
+      licenseCode = await Store.read('license') ?? '';
+      licenseDate = await Store.read('licenseAt') ?? '';
+    } catch (e) {
+      debugPrint('License read failed: $e');
+    }
+    if (!mounted) return;
+    setState(() {
+      unlocked = licenseCode.isNotEmpty;
+      loading = false;
+    });
+    if (unlocked) recheck();
+  }
+
+  // If the admin closed this code, this phone locks too (when online).
+  Future<void> recheck() async {
+    if (licenseCode.isEmpty) return;
+    final r = await serverCall('POST', '/api/check',
+        {'code': licenseCode, 'deviceId': await deviceId()}, 25);
+    if (r == null || r['revoked'] != true || !mounted) return;
+    await Store.remove('license');
+    await Store.remove('licenseAt');
+    licenseCode = '';
+    licenseDate = '';
+    navKey.currentState?.popUntil((route) => route.isFirst);
+    if (!mounted) return;
+    setState(() {
+      unlocked = false;
+      message = 'এই Code বন্ধ করা হয়েছে। Admin কে ফোন করেন।';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (unlocked) return const MainShell();
+    return UnlockPage(
+      message: message,
+      onUnlocked: () => setState(() {
+        unlocked = true;
+        message = '';
+      }),
+    );
+  }
+}
+
+class UnlockPage extends StatefulWidget {
+  final String message;
+  final VoidCallback onUnlocked;
+  const UnlockPage({this.message = '', required this.onUnlocked, super.key});
+  @override
+  State<UnlockPage> createState() => _UnlockPageState();
+}
+
+class _UnlockPageState extends State<UnlockPage> {
+  final box = TextEditingController();
+  bool busy = false;
+  late String error = widget.message;
+  int fails = 0;
+  DateTime? lockUntil;
+  Timer? ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    loadLock();
+    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (lockUntil != null && !lockUntil!.isAfter(DateTime.now())) {
+        lockUntil = null;
+        fails = 0;
+        Store.write('fails', '0');
+        Store.remove('lockUntil');
+        error = '';
+      }
+      setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    box.dispose();
+    super.dispose();
+  }
+
+  Future<void> loadLock() async {
+    try {
+      fails = int.tryParse(await Store.read('fails') ?? '0') ?? 0;
+      final ms = int.tryParse(await Store.read('lockUntil') ?? '');
+      if (ms != null) {
+        final t = DateTime.fromMillisecondsSinceEpoch(ms);
+        if (t.isAfter(DateTime.now())) lockUntil = t;
+      }
+    } catch (e) {
+      debugPrint('Lock read failed: $e');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> lockFor(Duration d) async {
+    lockUntil = DateTime.now().add(d);
+    fails = 0;
+    await Store.write('lockUntil', '${lockUntil!.millisecondsSinceEpoch}');
+    await Store.write('fails', '0');
+  }
+
+  static const lockText =
+      'ভুল Code, 10 মিনিট পর আবার চেষ্টা করেন, Admin কে ফোন করেন';
+
+  Future<void> unlock() async {
+    if (lockUntil != null) return;
+    final code = box.text.trim();
+    if (code.isEmpty) {
+      setState(() => error = 'আগে Code লিখুন');
+      return;
+    }
+    if (serverUrl.isEmpty) {
+      setState(() => error = 'Server ঠিক করা হয়নি। Admin কে জানান।');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    final id = await deviceId();
+    final r =
+        await serverCall('POST', '/api/activate', {'code': code, 'deviceId': id}, 70);
+    if (!mounted) return;
+    if (r == null) {
+      setState(() {
+        busy = false;
+        error =
+            'Internet নেই বা Server পাওয়া যায়নি। Internet চালু করে আবার চেষ্টা করুন।';
+      });
+      return;
+    }
+    if (r['ok'] == true) {
+      final now = DateTime.now();
+      licenseCode = '${r['code'] ?? code.toUpperCase()}';
+      licenseDate = dateText(now);
+      await Store.write('license', licenseCode);
+      await Store.write('licenseAt', licenseDate);
+      await Store.write('fails', '0');
+      await Store.remove('lockUntil');
+      widget.onUnlocked();
+      return;
+    }
+    final reason = '${r['reason']}';
+    var text = 'Code ঠিক হয়নি। আবার চেষ্টা করুন।';
+    if (reason == 'expired') {
+      text = 'Code এর মেয়াদ শেষ। আবার কিনতে হবে। Admin কে ফোন করেন।';
+    } else if (reason == 'revoked') {
+      text = 'এই Code বন্ধ করা হয়েছে। Admin কে ফোন করেন।';
+    } else if (reason == 'locked') {
+      final secs = (r['waitSeconds'] as num?)?.toInt() ?? 600;
+      await lockFor(Duration(seconds: secs));
+      text = lockText;
+    } else if (reason == 'wrong' || reason == 'used') {
+      fails += 1;
+      await Store.write('fails', '$fails');
+      if (fails >= 3) {
+        await lockFor(const Duration(minutes: 10));
+        text = lockText;
+      } else if (reason == 'used') {
+        text = 'এই Code আগে ব্যবহার হইছে। Admin কে ফোন করেন। ($fails/3)';
+      } else {
+        text = 'ভুল Code। আবার চেষ্টা করুন। ($fails/3)';
+      }
+    }
+    setState(() {
+      busy = false;
+      error = text;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locked = lockUntil != null;
+    var left = '';
+    if (locked) {
+      final s = lockUntil!.difference(DateTime.now()).inSeconds.clamp(0, 99999);
+      left =
+          '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+    }
+    return Scaffold(
+      body: Container(
+        decoration: blueBackground,
+        child: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(20), children: [
+            const AppLogo(),
+            const SizedBox(height: 6),
+            const Text('RS Auto Scan',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 40,
+                    fontWeight: FontWeight.w900,
+                    color: Colors.white,
+                    shadows: [Shadow(color: Colors.black54, blurRadius: 10)])),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                  color: const Color(0x33000000),
+                  borderRadius: BorderRadius.circular(20)),
+              child: Column(children: const [
+                Text('আসসালামু আলাইকুম!',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                SizedBox(height: 6),
+                Text('কেমন আছেন আপনি?',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 19)),
+                SizedBox(height: 6),
+                Text('RS Auto Scan এ আপনাকে স্বাগতম! ❤️',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                  color: const Color(0xFF0B3A82),
+                  border: Border.all(color: kYellow, width: 2),
+                  borderRadius: BorderRadius.circular(20)),
+              child: Column(children: const [
+                Text('Apps এর দাম - 2000 টাকা মাত্র',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.bold, color: kYellow)),
+                SizedBox(height: 6),
+                Text('Apps + Bluetooth এর দাম - 4000 টাকা মাত্র',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.bold, color: kYellow)),
+                SizedBox(height: 8),
+                Text('একবার কিনলেই হবে, মাসে মাসে টাকা না।',
+                    textAlign: TextAlign.center, style: TextStyle(fontSize: 17)),
+              ]),
+            ),
+            const SizedBox(height: 16),
+            const Text('নিচে আপনার Activation Code টা লিখুন',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 15, color: Colors.white70)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: box,
+              enabled: !locked && !busy,
+              textCapitalization: TextCapitalization.characters,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 26, letterSpacing: 2),
+              decoration: const InputDecoration(
+                  filled: true,
+                  fillColor: Color(0x33000000),
+                  hintText: 'Code লিখুন',
+                  border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 8),
+            if (busy)
+              Column(children: const [
+                CircularProgressIndicator(),
+                SizedBox(height: 10),
+                Text('Server এ দেখা হচ্ছে... প্রথমবার ১ মিনিট লাগতে পারে।',
+                    textAlign: TextAlign.center),
+              ])
+            else
+              SizedBox(
+                height: 78,
+                child: BigButton('Unlock', Icons.lock_open,
+                    locked ? Colors.grey : const Color(0xFF2E7D32),
+                    locked ? null : unlock),
+              ),
+            if (locked)
+              infoBox('$lockText\nবাকি: $left', const Color(0xFF8B0000))
+            else if (error.isNotEmpty)
+              infoBox(error, const Color(0xFF8B0000)),
+            const SizedBox(height: 10),
+            const Text(
+                '3 দিনের ভিতরে Code ব্যবহার করেন।\n3 দিনের ভিতরে ব্যবহার না করলে Code নষ্ট হয়ে যাবে।\nআবার Code নিতে হইলে 200 টাকা জরিমানা দিতে হবে।\nCode না থাকলে Admin কে ফোন করেন।',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.white70, height: 1.5)),
+            const SizedBox(height: 4),
+            const Text('Admin WhatsApp: $adminPhone',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.white70)),
+            const SizedBox(height: 22),
+            const Text('RS Auto Scan - গাড়ির ডাক্তার',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.white54)),
+          ]),
+        ),
       ),
     );
   }
@@ -7301,4 +7769,4 @@ rqpEYo605etdXUaBZbUnC805+tdXUTILak+2R81pLQkRjBxzXV1Z5joBFAC0hI5/wrITAfrpuBXV1KkM
 tqSMkIcfdXV1WuUCzQ20jmCfLseW6msxKf2EHyP511dWzpv60ROX+mySLwqwOldXV2WcpjWqpcj3T8q6upeTyjsfJSeurq6uazWj
 /9k=
 ''';
-// END OF FILE - TOTAL LINES: 7304
+// END OF FILE - TOTAL LINES: 7772
