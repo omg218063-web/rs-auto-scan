@@ -5761,7 +5761,7 @@ class ToolsPage extends StatelessWidget {
 // -------------------------------------------------------------
 // After you put the server on Render, write its address here, for example:
 // const String serverUrl = 'https://rs-auto-scan.onrender.com';
-const String serverUrl = '';
+const String serverUrl = 'https://rs-auto-scan.onrender.com';
 
 String licenseCode = ''; // saved after a successful Unlock
 String licenseDate = '';
