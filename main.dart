@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 10
+// RS AUTO SCAN - Version 11
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -174,6 +174,8 @@ void applyExtra(String text) {
   realSales = List<String>.from(j['sales'] ?? []);
   notice = (j['notice'] ?? '').toString();
   extraModels = models;
+  extraPrices = Map<String, String>.from(j['prices'] ?? {});
+  extraCarNotes = Map<String, String>.from(j['carNotes'] ?? {});
 }
 
 // Works only with internet. Without internet the saved copy is used.
@@ -2093,7 +2095,7 @@ class _ProfilePageState extends State<ProfilePage> {
               const Color(0xFFE65100), () => openPage(const OffersPage())),
         ]),
         const SizedBox(height: 14),
-        const Text('RS Auto Scan v10\nv10 Activation Code\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v11\nv11 Sensor Location\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -3028,6 +3030,7 @@ class DetailPage extends StatelessWidget {
               infoBox('⚠ ${f.note}', const Color(0xFF8B0000)),
             heading('সমস্যা কি'),
             infoBox(f.problem, const Color(0xFF5D1F1F)),
+            ...locationSection(code, f),
             heading('কেন হইছে (সম্ভাব্য কারণ)'),
             infoBox(f.why, const Color(0xFF37474F)),
             heading('কি কি চেক / চেঞ্জ করতে হবে'),
@@ -3050,6 +3053,776 @@ class DetailPage extends StatelessWidget {
       ),
     );
   }
+}
+
+// -------------------------------------------------------------
+// V11 - SENSOR LOCATION (Part, Location, Number, Car, Price)
+// -------------------------------------------------------------
+const Color kLocRed = Color(0xFFC62828);
+const Color kLocGreen = Color(0xFF2E7D32);
+const Color kLocDarkGreen = Color(0xFF1B5E20);
+const Color kLocBlue = Color(0xFF1565C0);
+const Color kLocOrange = Color(0xFFE65100);
+const Color kLocYellow = Color(0xFFFFD54F);
+const List<Color> kLocColors = [
+  kLocRed, kLocGreen, kLocBlue, kLocOrange, kLocYellow,
+];
+
+class LocGroup {
+  final String part, where, price;
+  final List<String> todo;
+  final bool unknown; // true = not verified, show red note only
+  const LocGroup(this.part, this.where, this.todo, this.price, this.unknown);
+}
+
+class LocRef {
+  final String group, number;
+  const LocRef(this.group, this.number);
+}
+
+const Map<String, LocGroup> locGroups = {
+  'o2s1': LocGroup('সামনের O2 / A-F Sensor (Sensor 1)',
+      'Exhaust Manifold এ, অথবা Manifold এর ঠিক পরে। Catalytic Converter এর আগে, ইঞ্জিনের সবচেয়ে কাছে। Bonnet খুলে ইঞ্জিনের Exhaust এর দিকে দেখুন, অনেক গাড়িতে Heat Shield (লোহার ঢাকনা) এর নিচে থাকে। অনেক Toyota ও Honda তে এটা A/F Sensor।',
+      ['ইঞ্জিন পুরো ঠান্ডা করুন, গরম Exhaust এ হাত পুড়ে যায়',
+       'Sensor এর Connector খুলে তার পোড়া, ছেঁড়া, তেল বা জং আছে কিনা দেখুন',
+       'Exhaust Manifold এ লিক (হাওয়া বের হওয়া) আছে কিনা দেখুন। লিক থাকলে Sensor ভুল reading দেয়',
+       'খোলার সময় O2 Sensor Socket ব্যবহার করুন, সাধারণ Spanner এ Bolt গোল হয়ে যেতে পারে',
+       'নতুন Sensor এর Part Number পুরনোটার সাথে মিলিয়ে কিনুন'],
+      'আনুমানিক ৫,০০০ - ৭,০০০ টাকা। Online এ Bangladesh এর একটা সাইটে Toyota O2 Sensor ৫,০০০ ও ৭,০০০ টাকা দেখা গেছে (এখনকার দাম আলাদা হতে পারে)।', false),
+  'o2s2': LocGroup('পিছনের O2 Sensor (Sensor 2)',
+      'Catalytic Converter এর পরে, অথবা Converter এর গায়ে লাগানো। গাড়ির নিচে Exhaust Pipe এ। গাড়ি Jack Stand বা Lift এ তুলে নিচ থেকে দেখতে হয়। এটা Converter এর কাজ মাপে।',
+      ['গাড়ি নিরাপদে Jack Stand বা Lift এ তুলুন (শুধু Jack এর নিচে ঢুকবেন না)',
+       'ইঞ্জিন পুরো ঠান্ডা করুন',
+       'Sensor এর Connector ও তার দেখুন (Exhaust এর তাপে তার পোড়ে)',
+       'খোলার সময় O2 Sensor Socket ব্যবহার করুন',
+       'Exhaust এ লিক থাকলে আগে সেটা ঠিক করুন'],
+      'আনুমানিক ৫,০০০ - ৭,০০০ টাকা। Online এ Bangladesh এর একটা সাইটে Toyota O2 Sensor ৫,০০০ ও ৭,০০০ টাকা দেখা গেছে (এখনকার দাম আলাদা হতে পারে)।', false),
+  'trim1': LocGroup('MAF Sensor, সামনের O2 / A-F Sensor ও Vacuum Hose (একটা Part না)',
+      'এই code একটা Sensor এর নাম না। এই জায়গাগুলো দেখুন: (১) Air Filter Box থেকে Throttle Body পর্যন্ত Air Intake পাইপ ও তার ভেতরের MAF Sensor (২) Intake Manifold ও Vacuum Hose এ হাওয়া ঢোকা (৩) সামনের O2 / A-F Sensor (Bank 1, Sensor 1)।',
+      ['Air Intake পাইপের ফাটা বা ঢিলা জোড়া দেখুন',
+       'Vacuum Hose ফাটা কিনা দেখুন (Brake Booster এর Hose সহ)',
+       'MAF Sensor শুধু MAF Cleaner দিয়ে পরিষ্কার করুন, হাত বা কাপড় দিয়ে ছোঁবেন না',
+       'Fuel Pressure ও Fuel Filter পরীক্ষা করুন',
+       'সবশেষে O2 / A-F Sensor বদল'],
+      '', false),
+  'trim2': LocGroup('Bank 2 এর MAF, O2 Sensor ও Vacuum Hose (একটা Part না)',
+      'Bank 2 শুধু V6 / V8 ইঞ্জিনে থাকে। এই code একটা Sensor এর নাম না। Bank 2 এর Sensor 1 (সামনেরটা) Exhaust Manifold এ, ১ নম্বর Cylinder এর উল্টো সারিতে। সাথে Air Intake ও Vacuum Hose দেখুন।',
+      ['আগে নিশ্চিত হন গাড়িটা V6 / V8 কিনা',
+       'Bank 2 এর Exhaust Manifold এ লিক দেখুন',
+       'Air Intake ও Vacuum Hose এর লিক দেখুন',
+       'Fuel Pressure পরীক্ষা করুন',
+       'সবশেষে Bank 2 এর O2 / A-F Sensor বদল'],
+      '', false),
+  'maf': LocGroup('MAF Sensor (বাতাস মাপার Sensor)',
+      'Air Filter Box আর Throttle Body এর মাঝের Air Intake পাইপে, Air Filter Box এর ঠিক পরে। তার লাগানো একটা প্লাস্টিকের Sensor, যার ভেতর দিয়ে বাতাস যায়।',
+      ['Air Filter ময়লা হলে বদলান',
+       'MAF Sensor খুলে শুধু MAF Cleaner Spray দিয়ে পরিষ্কার করুন, তারপর শুকাতে দিন',
+       'Air Intake পাইপে ফাটা বা লিক দেখুন',
+       'Connector ও তার দেখুন',
+       'পরিষ্কারে ঠিক না হলে Sensor বদল'],
+      '', false),
+  'iat': LocGroup('Intake Air Temp (IAT) Sensor',
+      'অনেক গাড়িতে MAF Sensor এর ভেতরেই থাকে। না থাকলে Air Intake পাইপে বা Air Filter Box এ একটা ছোট আলাদা Sensor।',
+      ['MAF Sensor এর Connector ও তার দেখুন (IAT অনেক সময় MAF এর সাথে)',
+       'আলাদা Sensor হলে Connector খুলে resistance মাপুন',
+       'খারাপ হলে Sensor বদল'],
+      '', false),
+  'ect': LocGroup('Coolant Temp (ECT) Sensor',
+      'Thermostat Housing এর কাছে বা Cylinder Head এ, যেখানে Radiator এর উপরের Hose ইঞ্জিনে ঢুকেছে তার আশেপাশে। Coolant এ ডোবানো ছোট পিতলের Sensor।',
+      ['ইঞ্জিন ঠান্ডা হলে তবেই খুলুন (গরম Coolant এ পুড়বেন)',
+       'Coolant কম থাকলে আগে ভরুন',
+       'Connector ও তার দেখুন',
+       'নতুন Sensor লাগিয়ে লিক আছে কিনা দেখুন',
+       'Coolant এর Level আবার ঠিক করুন'],
+      '', false),
+  'therm': LocGroup('Thermostat ও Coolant Temp Sensor',
+      'Thermostat থাকে Radiator এর উপরের Hose যেখানে ইঞ্জিনে ঢুকেছে সেই Housing এর ভেতরে। Coolant Temp Sensor ওই Housing বা Cylinder Head এর গায়ে।',
+      ['ইঞ্জিন ঠান্ডা করে তারপর খুলুন',
+       'নতুন Gasket বা O-ring লাগান',
+       'Coolant ভরে ভেতরের হাওয়া বের করুন (Bleed)',
+       'Temperature Gauge ঠিকমতো উঠছে কিনা দেখুন'],
+      '', false),
+  'tps': LocGroup('Throttle Body Sensor / Accelerator Pedal Sensor',
+      'Throttle Body তে (Air Filter এর পরে, ইঞ্জিনে বাতাস ঢোকার মুখে)। Electronic Throttle এ Sensor Throttle Body এর ভেতরেই থাকে, আলাদা খোলা যায় না। Pedal Sensor থাকে Accelerator Pedal এর উপরে (Driver এর পায়ের কাছে)।',
+      ['Throttle Body পরিষ্কার করুন (Throttle Body Cleaner দিয়ে)। ভেতরের Plate হাত দিয়ে জোর করে ঘুরাবেন না',
+       'Throttle Body ও Pedal এর Connector ও তার দেখুন',
+       'পরিষ্কারে ঠিক না হলে Throttle Body বা Pedal Sensor বদল',
+       'বদলের পর Throttle Learning (Relearn) লাগতে পারে, Scanner ও Manual দেখুন'],
+      '', false),
+  'fuelrail': LocGroup('Fuel Rail Pressure Sensor',
+      'Fuel Rail এর গায়ে (Injector গুলোর উপরে লাগানো Fuel এর লম্বা পাইপ)। সব গাড়িতে এই Sensor নেই। সাধারণ Port Injection পেট্রল ইঞ্জিনে সাধারণত থাকে না, Direct Injection ও Diesel ইঞ্জিনে থাকে।',
+      ['Fuel Filter ও Fuel Pump এর চাপ মাপুন',
+       'Fuel লিক আছে কিনা দেখুন (আগুনের ঝুঁকি, কাছে আগুন রাখবেন না)',
+       'Connector ও তার দেখুন',
+       'সব ঠিক থাকলে Sensor বদল'],
+      '', false),
+  'inj': LocGroup('Fuel Injector',
+      'Intake Manifold এ প্রতি Cylinder এর জন্য ১টা, Fuel Rail (Fuel এর লম্বা পাইপ) এর নিচে লাগানো।',
+      ['Injector এর Connector ও তার দেখুন',
+       'Injector এর resistance মাপুন (অন্য Cylinder এরটার সাথে মিলিয়ে)',
+       'ইঞ্জিন চলা অবস্থায় Stethoscope বা লম্বা স্ক্রু ড্রাইভার দিয়ে Injector এর টিক টিক আওয়াজ শুনুন',
+       'খারাপ হলে Injector বদল, সাথে নতুন O-ring',
+       'খোলার আগে Fuel এর চাপ নামিয়ে নিন'],
+      '', false),
+  'miss_n': LocGroup('Spark Plug, Ignition Coil ও Injector (ওই Cylinder এর)',
+      'Ignition Coil ও Spark Plug ইঞ্জিনের উপরে Valve Cover এর গর্তে সারি বেঁধে থাকে (প্রতি Cylinder এ ১টা Coil, সরাসরি Plug এর মাথায়, Coil-on-Plug গাড়িতে)। Injector থাকে Intake Manifold এ, Fuel Rail এর নিচে।',
+      ['ওই Cylinder এর Coil খুলে অন্য Cylinder এ লাগান। Misfire অন্য Cylinder এ চলে গেলে Coil খারাপ',
+       'Spark Plug খুলে দেখুন (ক্ষয়, কালো, তেলে ভেজা)',
+       'Plug বদলালে সব Plug একসাথে বদলান',
+       'Injector এর টিক আওয়াজ ও Fuel Pressure দেখুন',
+       'এগুলো ঠিক থাকলে Compression Test করুন'],
+      '', false),
+  'miss_all': LocGroup('একাধিক Cylinder (Spark Plug, Coil, Fuel, বাতাস)',
+      'কোনো একটা Part না। সব Spark Plug ও Coil (Valve Cover এর উপরে), Fuel Pressure, Vacuum লিক ও Compression দেখুন।',
+      ['সব Spark Plug ও Coil দেখুন',
+       'Vacuum Hose ও Intake এর লিক দেখুন',
+       'Fuel Pressure ও Fuel Filter দেখুন',
+       'Compression Test করুন',
+       'Timing Chain বা Belt ঠিক আছে কিনা দেখুন'],
+      '', false),
+  'coil': LocGroup('Ignition Coil (Igniter সহ)',
+      'Valve Cover এর উপরে, Spark Plug এর মাথায়। ইঞ্জিনের উপরের ঢাকনা (Engine Cover) খুললে সারি বেঁধে দেখা যায়।',
+      ['Coil এর Connector খুলে জং বা ময়লা দেখুন',
+       'Coil অন্য Cylinder এর সাথে বদল করে দেখুন সমস্যা সাথে যায় কিনা',
+       'Coil এর নিচের Spark Plug দেখুন',
+       'খারাপ Coil বদল, দরকারে Plug ও'],
+      '', false),
+  'knock': LocGroup('Knock Sensor',
+      'ইঞ্জিন ব্লকের গায়ে, সাধারণত Intake Manifold এর নিচে লুকানো। কিছু গাড়িতে Intake Manifold না খুললে হাত যায় না।',
+      ['Connector ও তার দেখুন (তেল বা পানি ঢুকেছে কিনা)',
+       'Sensor এর Bolt ঠিকমতো কষা আছে কিনা দেখুন (ঢিলা হলে ভুল সিগনাল)',
+       'ইঞ্জিনে Knocking এর আওয়াজ আছে কিনা শুনুন',
+       'Sensor বদল'],
+      '', false),
+  'ckp': LocGroup('Crankshaft Position (CKP) Sensor',
+      'ইঞ্জিনের নিচের দিকে, Crankshaft Pulley বা Flywheel এর কাছে, ইঞ্জিন ব্লকের গায়ে। অনেক গাড়িতে গাড়ির নিচ থেকে (Jack Stand বা Lift এ তুলে) হাত যায়, উপর থেকে দেখা যায় না।',
+      ['Connector ও তার দেখুন, তেলে ভেজা কিনা',
+       'Sensor এর মাথায় লোহার গুঁড়া বা ময়লা পরিষ্কার করুন',
+       'Sensor এর resistance মাপুন (Manual এর মানের সাথে)',
+       'Sensor বদল, নতুন O-ring সহ',
+       'গাড়ি Start না নিলে এটা প্রধান সন্দেহ'],
+      '', false),
+  'cmp': LocGroup('Camshaft Position (CMP) Sensor',
+      'Cylinder Head এর পাশে, Valve Cover বা Timing Cover এর কাছে, Camshaft এর মাথার দিকে।',
+      ['Connector ও তার দেখুন',
+       'Sensor এর মাথায় ময়লা বা তেল পরিষ্কার করুন',
+       'Sensor এর resistance বা সিগনাল মাপুন',
+       'Sensor বদল, নতুন O-ring সহ'],
+      '', false),
+  'vvt': LocGroup('VVT Oil Control Valve (OCV) ও Cam Phaser',
+      'OCV থাকে Cylinder Head এর সামনের দিকে, Camshaft এর মাথায়, Timing Cover এর কাছে। একটা ছোট Solenoid, যার ভেতর দিয়ে ইঞ্জিন অয়েল যায়।',
+      ['ইঞ্জিন অয়েলের Level ও রং দেখুন',
+       'OCV খুলে ভেতরের জাল (Screen) ও Solenoid পরিষ্কার করুন',
+       'Connector ও তার দেখুন',
+       'অয়েল ও Oil Filter বদলান',
+       'ঠিক না হলে OCV বা Cam Phaser পরীক্ষা (Timing Chain ঢিলা হতে পারে)'],
+      '', false),
+  'vtec': LocGroup('VTEC Solenoid ও Rocker Arm (Honda)',
+      'Cylinder Head এর পাশে, Valve Cover এর কাছে। ইঞ্জিন অয়েলের চাপে কাজ করে।',
+      ['ইঞ্জিন অয়েলের Level ও অবস্থা দেখুন (কম বা নোংরা হলে আগে বদলান)',
+       'Solenoid এর Connector ও তার দেখুন',
+       'Solenoid এর জাল (Screen) পরিষ্কার করুন',
+       'ঠিক না হলে বিশেষজ্ঞ দিয়ে Valve Cover খুলে Rocker Arm দেখান'],
+      '', false),
+  'egr': LocGroup('EGR Valve',
+      'Intake Manifold এর সাথে লাগানো, Exhaust থেকে আসা ছোট ধাতব পাইপের মুখে।',
+      ['EGR Valve খুলে কার্বন পরিষ্কার করুন (Carb Cleaner দিয়ে)',
+       'Vacuum Hose বা Connector দেখুন',
+       'পরিষ্কারে ঠিক না হলে Valve বদল'],
+      '', false),
+  'cat1': LocGroup('Catalytic Converter (Bank 1)',
+      'Exhaust Pipe এ, ইঞ্জিনের পরেই, গাড়ির নিচে (Manifold এর সাথে বা ঠিক পরে)। Converter এর আগে ও পরে ২টা O2 Sensor থাকে।',
+      ['আগে Misfire বা Exhaust লিক থাকলে ঠিক করুন',
+       'সামনের ও পিছনের O2 Sensor এর Live Data মেলান (পিছনেরটা প্রায় স্থির থাকার কথা)',
+       'Exhaust Pipe এ লিক বা ফাটা দেখুন',
+       'Converter ঝাঁকিয়ে ভেতরে ভাঙা টুকরোর শব্দ শুনুন',
+       'সব ঠিক থাকলে Converter বদল (দামী, তাড়াহুড়ো করবেন না)'],
+      'আন্দাজ নেই (Online এ নির্ভরযোগ্য দাম পাইনি)। Converter অনেক দামী, কেনার আগে ২-৩ দোকানে দাম নিন।', false),
+  'cat2': LocGroup('Catalytic Converter (Bank 2)',
+      'শুধু V6 / V8 ইঞ্জিনে থাকে। Bank 2 এর Exhaust Pipe এ, ইঞ্জিনের পরেই, গাড়ির নিচে। আগে ও পরে ২টা O2 Sensor।',
+      ['আগে Misfire বা Exhaust লিক থাকলে ঠিক করুন',
+       'Bank 2 এর সামনের ও পিছনের O2 Sensor এর Live Data মেলান',
+       'Exhaust Pipe এ লিক দেখুন',
+       'সব ঠিক থাকলে Converter বদল (দামী)'],
+      'আন্দাজ নেই (Online এ নির্ভরযোগ্য দাম পাইনি)। কেনার আগে ২-৩ দোকানে দাম নিন।', false),
+  'evap_purge': LocGroup('EVAP Purge Valve (VSV)',
+      'Engine Bay তে, Intake Manifold বা Throttle Body এর কাছে। Charcoal Canister থেকে আসা ছোট Hose লাগানো ছোট Valve।',
+      ['Hose ফাটা বা খুলে গেছে কিনা দেখুন',
+       'Connector ও তার দেখুন',
+       'Valve এ ফুঁ দিয়ে দেখুন (বন্ধ অবস্থায় হাওয়া যাবে না, ১২ ভোল্ট দিলে খুলবে)',
+       'খারাপ হলে Valve বদল'],
+      '', false),
+  'evap_vent': LocGroup('EVAP Vent Valve ও Charcoal Canister',
+      'Fuel Tank এর কাছে, গাড়ির পিছনের নিচের দিকে। Canister এর সাথে লাগানো Valve।',
+      ['Canister এর Vent Hose এ ময়লা বা পোকা-মাকড় আটকে আছে কিনা দেখুন',
+       'Vent Valve এর Connector ও তার দেখুন',
+       'Valve পরীক্ষা করে খারাপ হলে বদল',
+       'গাড়ি নিরাপদে তুলে কাজ করুন'],
+      '', false),
+  'evap_leak': LocGroup('Fuel Cap, Hose ও Charcoal Canister',
+      'আগে Fuel Cap (ট্যাংকের মুখ) দেখুন, ক্লিক শব্দ না হওয়া পর্যন্ত ঘুরান। তারপর Fuel Tank থেকে Canister ও Engine Bay এর Hose গুলো।',
+      ['Fuel Cap ঠিকমতো ক্লিক করে লাগান। Rubber Seal ফাটা কিনা দেখুন',
+       'Cap বদলান (সবচেয়ে সস্তা কাজ, আগে এটা)',
+       'Hose ফাটা বা ঢিলা জোড়া দেখুন',
+       'Purge ও Vent Valve পরীক্ষা করুন',
+       'দোকানে Smoke Test দিয়ে লিক খুঁজুন'],
+      '', false),
+  'evap_press': LocGroup('EVAP Pressure Sensor',
+      'Fuel Tank এর উপরে বা Charcoal Canister এর কাছে (গাড়ি ভেদে আলাদা)।',
+      ['Connector ও তার দেখুন',
+       'আগে Fuel Cap ও Hose এর লিক দেখুন',
+       'ঠিক না হলে Sensor বদল'],
+      '', false),
+  'fuellevel': LocGroup('Fuel Level Sensor (Fuel Pump এর সাথে)',
+      'Fuel Tank এর ভেতরে, Fuel Pump এর সাথে একসাথে। অনেক গাড়িতে পিছনের সিটের নিচে বা Boot এর মেঝের Cover খুললে Pump এর মুখ পাওয়া যায়।',
+      ['Meter এ Fuel Gauge ঠিক চলছে কিনা দেখুন',
+       'Pump এর Connector ও তার দেখুন',
+       'Tank এ তেল কম থাকা অবস্থায় খুলুন, কাছে আগুন রাখবেন না',
+       'Sensor বা Fuel Pump Assembly বদল'],
+      '', false),
+  'fan': LocGroup('Cooling Fan Motor ও Relay',
+      'Fan থাকে Radiator এর পিছনে। Relay ও Fuse থাকে Engine Bay এর Fuse Box এ।',
+      ['Fan এর Fuse ও Relay দেখুন (অন্য Relay এর সাথে বদল করে test)',
+       'Fan এর Connector ও তার দেখুন',
+       'ইঞ্জিন বন্ধ ও চাবি খোলা অবস্থায় Fan হাত দিয়ে ঘুরিয়ে দেখুন আটকে আছে কিনা',
+       'Fan Motor বদল'],
+      '', false),
+  'overheat': LocGroup('Cooling System (Radiator, Fan, Thermostat, Coolant)',
+      'Radiator গাড়ির সামনে, Fan Radiator এর পিছনে, Thermostat ইঞ্জিনের পাশের Housing এ।',
+      ['ইঞ্জিন ঠান্ডা না হলে Radiator Cap খুলবেন না',
+       'Coolant এর Level ও লিক দেখুন',
+       'Fan চলছে কিনা দেখুন',
+       'Thermostat ও Water Pump দেখুন'],
+      '', false),
+  'rpm': LocGroup('ইঞ্জিন Overspeed (একটা Part না)',
+      'গাড়ি Neutral এ বা Gear নামানোর সময় অতিরিক্ত RPM উঠেছিল (চালানোর ভুল বা Transmission সমস্যা)। Crankshaft Sensor ও Transmission দেখুন।',
+      ['Code মুছে আবার আসে কিনা দেখুন',
+       'Transmission Oil ও Clutch / Gear দেখুন',
+       'Crankshaft Sensor এর সিগনাল দেখুন'],
+      '', false),
+  'turbo': LocGroup('Turbo Boost সিস্টেম (Turbocharger, Boost Solenoid, Hose)',
+      'Turbocharger থাকে Exhaust Manifold এর পাশে (ইঞ্জিনের একপাশে)। Boost Solenoid ও Vacuum / Boost Hose ওর কাছে।',
+      ['সব Boost Hose ও Clamp ঢিলা বা ফাটা কিনা দেখুন',
+       'Air Filter ও Intercooler Pipe দেখুন',
+       'Boost Solenoid ও Vacuum Hose দেখুন',
+       'Turbo এর আওয়াজ বা ধোঁয়া দেখুন, নিজে Turbo খুলবেন না'],
+      '', false),
+  'dpf': LocGroup('DPF (Diesel ধোঁয়ার ফিল্টার)',
+      'Exhaust এ, Turbo বা Manifold এর পরে, গাড়ির নিচে।',
+      ['Diesel গাড়ি কিছুক্ষণ হাইওয়েতে চালিয়ে DPF পরিষ্কার হতে দিন (Regeneration)',
+       'আরও Code আছে কিনা দেখুন',
+       'দোকানে DPF Cleaning বা Differential Pressure Sensor পরীক্ষা'],
+      '', false),
+  'hv_batt': LocGroup('Hybrid (HV) Battery Pack',
+      'অধিকাংশ Toyota Hybrid এ পিছনের সিটের পিছনে বা নিচে, Luggage এর কাছে। Prius এ পিছনের সিট ও Luggage এর মাঝে। এর সাথে Cooling Fan ও Air Filter থাকে। কমলা রঙের তার হলো High Voltage।',
+      ['⚠ কমলা রঙের তার ও Battery তে হাত দেবেন না। High Voltage প্রাণঘাতী',
+       'Service Plug খোলা ও Block Voltage মাপা শুধু HV Training পাওয়া লোকের কাজ',
+       'Battery Cooling Fan ও Air Filter পরিষ্কার করা নিরাপদ কাজ',
+       'Pack বদল অনেক দামী, আগে Reconditioning এর দাম নিন'],
+      '', false),
+  'hv_inv': LocGroup('Inverter / DC-DC Converter (Hybrid)',
+      'Engine Bay তে, ইঞ্জিনের সাথে বা উপরে বড় ধাতুর বাক্স। কমলা রঙের তার Battery থেকে Inverter, Motor ও AC Compressor এ যায়। Inverter এর আলাদা ঠান্ডা করার Radiator, Water Pump ও Coolant আছে।',
+      ['⚠ কমলা রঙের তারে হাত দেবেন না',
+       'Inverter এর আলাদা Coolant এর Level ও লিক দেখুন',
+       'Inverter Water Pump চলছে কিনা শুনুন',
+       '১২ ভোল্ট Battery ঠিক আছে কিনা দেখুন',
+       'বাকি কাজ HV বিশেষজ্ঞের'],
+      '', false),
+  'hv_insul': LocGroup('HV তার, Battery, Inverter, Motor ও AC Compressor (যেকোনো একটায় লিক)',
+      'পুরো High Voltage সিস্টেমের যেকোনো জায়গায় হতে পারে: কমলা রঙের তার, Battery Pack, Inverter, Motor, AC Compressor।',
+      ['⚠ গাড়িতে হাত দেবেন না, HV বিশেষজ্ঞ ডাকুন',
+       'বিশেষজ্ঞ Insulation Tester দিয়ে কোনটা লিক করছে বের করবেন',
+       'পানি ঢুকেছে বা বন্যায় ভিজেছে কিনা তার ইতিহাস জানান'],
+      '', false),
+  'trans_gen': LocGroup('Automatic Gearbox / CVT ও তার Computer (TCM)',
+      'Gearbox এর ভেতরে Valve Body ও Solenoid, বাইরে Oil Level। TCM গাড়ি ভেদে Gearbox এর কাছে, Engine Bay তে বা Dashboard এর নিচে থাকে।',
+      ['Gearbox Oil এর Level, রং ও গন্ধ দেখুন (পোড়া গন্ধ হলে বিপদ)',
+       'CVT তে শুধু Maker এর নির্দিষ্ট CVT Fluid ব্যবহার করুন',
+       'Gearbox এর অন্য Code আছে কিনা দেখুন',
+       'নিজে CVT Calibration বা Reset করবেন না। এই App এ CVT শুধু পড়া ও গাইড'],
+      '', false),
+  'trans_range': LocGroup('Park / Neutral (Range) Switch',
+      'Gearbox এর গায়ে, যেখানে Gear Selector এর Cable বা Lever লাগানো।',
+      ['Selector Cable ও Lever ঢিলা কিনা দেখুন',
+       'Connector ও তার দেখুন',
+       'Switch এর Position ঠিক করে (Adjust) দেখুন',
+       'খারাপ হলে Switch বদল'],
+      '', false),
+  'trans_speed': LocGroup('Transmission Speed Sensor',
+      'Gearbox বা CVT এর গায়ে বা ভেতরে। Output Speed Sensor সাধারণত Gearbox এর পিছনের দিকে। Input / Turbine Sensor Gearbox এর ভেতরে বা পাশে। কোনটা বাইরে কোনটা ভেতরে গাড়ি ভেদে আলাদা।',
+      ['Gearbox Oil এর Level ও অবস্থা দেখুন',
+       'Connector ও তার দেখুন',
+       'Sensor এর মাথায় লোহার গুঁড়া পরিষ্কার করুন (বাইরের Sensor হলে)',
+       'ভেতরের Sensor হলে Oil Pan নামাতে হয়, বিশেষজ্ঞের কাজ',
+       'নিজে CVT Calibration বা Reset করবেন না'],
+      '', false),
+  'trans_valve': LocGroup('Valve Body এর ভেতরের Solenoid / Sensor',
+      'Gearbox বা CVT এর নিচে Oil Pan এর ভেতরে, Valve Body তে। Oil Pan নামিয়ে Oil ও Filter বদলের সময় দেখা যায়।',
+      ['প্রথমে Gearbox Oil এর Level, রং ও গন্ধ দেখুন',
+       'CVT তে শুধু Maker এর নির্দিষ্ট CVT Fluid ব্যবহার করুন',
+       'Connector ও তার দেখুন',
+       'Valve Body খোলা বিশেষজ্ঞের কাজ',
+       'নিজে CVT Calibration বা Reset করবেন না। এই App এ CVT শুধু পড়া ও গাইড'],
+      '', false),
+  'abs': LocGroup('ABS Actuator / ABS Computer',
+      'Engine Bay তে, Brake Master Cylinder এর কাছে। একটা ধাতুর বাক্স, যাতে অনেকগুলো Brake Pipe লাগানো।',
+      ['Battery Terminal ও Ground তার পরিষ্কার করুন',
+       'ABS Fuse দেখুন',
+       'Charging Voltage মাপুন',
+       'ABS বাক্সের Brake Pipe এ নিজে হাত দেবেন না'],
+      '', false),
+  'gsensor': LocGroup('Acceleration (G) / Yaw Sensor',
+      'গাড়ির মাঝখানে, Center Console এর নিচে বা সিটের নিচে (গাড়ি ভেদে আলাদা)।',
+      ['গাড়ি সমতল জায়গায় রাখুন',
+       'Sensor এর Bolt ও Connector দেখুন',
+       'Zero Point Calibration শুধু Scanner এ ও Manual মেনে করুন, এই App এ নেই'],
+      '', false),
+  'ecm': LocGroup('ECM / PCM (ইঞ্জিন কম্পিউটার)',
+      'অনেক গাড়িতে Engine Bay তে Battery বা Air Filter Box এর কাছে। কিছু গাড়িতে Dashboard এর নিচে বা সিটের পাশে। গাড়ি ভেদে আলাদা।',
+      ['Battery Voltage ও Ground তার আগে ঠিক করুন',
+       'ECM এর Connector এ পানি বা জং দেখুন',
+       'Code মুছে আবার আসে কিনা দেখুন',
+       'ECM বদল বা Reprogram শুধু বিশেষজ্ঞ দিয়ে (Immobilizer Key Register লাগতে পারে)'],
+      '', false),
+  'immo': LocGroup('Immobilizer (চাবির Chip, Antenna Ring, Immobilizer Computer)',
+      'Antenna Ring থাকে Ignition Key Cylinder বা Start Button এর চারপাশে (Steering এর পাশে)। Immobilizer Computer Dashboard এর নিচে বা ECM এর সাথে।',
+      ['অন্য চাবি দিয়ে চেষ্টা করুন',
+       'Antenna Ring এর তার ও Connector দেখুন',
+       'চাবির Battery ও Chip দেখুন',
+       'Key Register বিশেষজ্ঞ দিয়ে করান'],
+      '', false),
+  'net': LocGroup('Module যোগাযোগ (CAN তার ও Module এর Connector)',
+      'CAN তারের জাল OBD Connector (Steering এর নিচে) থেকে গাড়ির সব Computer এ গেছে। কোন Module এর সাথে যোগাযোগ নেই সেটা নিচের নম্বর বক্সে দেখুন।',
+      ['Battery Voltage ও Terminal আগে ঠিক করুন (কম Voltage এ এই code অনেক আসে)',
+       'ওই Module এর Fuse ও Connector দেখুন',
+       'OBD Connector এর পিন ঢিলা কিনা দেখুন',
+       'অন্য Module এর code দেখুন',
+       'শেষে Module পরীক্ষা (বিশেষজ্ঞ)'],
+      '', false),
+  'airbag': LocGroup('Airbag Computer (SRS ECU) ও Airbag সিস্টেম',
+      'Airbag Computer সাধারণত গাড়ির মাঝখানে, Center Console এর নিচে বা Dashboard এর নিচে। Airbag Module থাকে Steering Wheel এ, Dashboard এ (যাত্রীর সামনে) ও সিটের পাশে।',
+      ['⚠ Airbag এ নিজে হাত দেবেন না',
+       'Battery খুলে Manual এ লেখা সময় পর্যন্ত অপেক্ষা করুন, তারপর কাজ করুন (না হলে Airbag ফুটে যেতে পারে)',
+       'সিটের নিচের Airbag Connector নাড়াচাড়া করবেন না',
+       'Airbag এর কাজ শুধু বিশেষজ্ঞ দিয়ে করান'],
+      '', false),
+  'baro': LocGroup('Barometric (বায়ুচাপ) Sensor',
+      'অনেক গাড়িতে ECM এর ভেতরে, কোনো গাড়িতে MAP Sensor বা Intake এর কাছে।',
+      ['Intake এ বাধা বা Air Filter বন্ধ কিনা দেখুন',
+       'MAP Sensor এর Connector দেখুন',
+       'Code মুছে আবার আসে কিনা দেখুন'],
+      '', false),
+  'starter': LocGroup('Starter Motor ও Start Signal',
+      'Starter Motor ইঞ্জিন ও Gearbox এর জোড়ার কাছে। Start সিগনাল আসে Ignition Switch বা Start Button থেকে।',
+      ['Battery ও Terminal দেখুন',
+       'Starter এর মোটা তার ও Solenoid এর Connector দেখুন',
+       'Ignition Switch ও Start সিগনাল তার দেখুন',
+       'Starter পরীক্ষা করে খারাপ হলে বদল'],
+      '', false),
+  'fp_relay': LocGroup('Fuel Pump Relay ও Fuel Pump',
+      'Relay থাকে Engine Bay বা Dashboard এর নিচের Fuse Box এ। Fuel Pump থাকে Fuel Tank এর ভেতরে।',
+      ['Fuel Pump এর Fuse ও Relay দেখুন (অন্য Relay এর সাথে বদল করে test)',
+       'চাবি ON করলে Pump এর গুনগুন আওয়াজ শুনুন',
+       'Connector ও তার দেখুন',
+       'খারাপ হলে Relay বা Pump বদল'],
+      '', false),
+  'brake_sw': LocGroup('Brake Light Switch',
+      'Brake Pedal এর উপরে, Driver এর পায়ের কাছে Dashboard এর নিচে।',
+      ['Brake দিলে পিছনের Brake Light জ্বলে কিনা দেখুন',
+       'Switch এর Connector দেখুন',
+       'Switch এর Position ঠিক করুন',
+       'খারাপ হলে Switch বদল (সস্তা Part)'],
+      '', false),
+  'loc_unknown': LocGroup('জায়গা যাচাই হয়নি',
+      'এই Part এর জায়গা Online এ নির্ভরযোগ্য সোর্সে যাচাই করতে পারিনি। অনুমানে খুঁজে Part কিনবেন না। গাড়ির Service Manual দেখুন।',
+      [],
+      '', true),
+  'unknown': LocGroup('অর্থ যাচাই হয়নি',
+      'এটা Maker এর নিজস্ব code। এর অর্থ যাচাই করতে পারিনি, তাই Sensor এর জায়গা বলছি না। অনুমানে Part কিনবেন না। গাড়ির Service Manual দেখুন।',
+      [],
+      '', true),
+};
+
+const Map<String, LocRef> codeLoc = {
+  'P0011': LocRef('vvt', 'Bank 1, Intake Camshaft এর VVT (৪ সিলিন্ডারে শুধু Bank 1)।'),
+  'P0012': LocRef('vvt', 'Bank 1, Intake Camshaft এর VVT (৪ সিলিন্ডারে শুধু Bank 1)।'),
+  'P0137': LocRef('o2s2', 'Bank 1, Sensor 2 = পিছনেরটা (২ নম্বর), Converter এর পরে।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে।'),
+  'P0100': LocRef('maf', 'একটাই Sensor, কোনো নম্বর নেই। অনেক গাড়িতে এর ভেতরেই Intake Air Temp (IAT) Sensor থাকে।'),
+  'P0101': LocRef('maf', 'একটাই Sensor, কোনো নম্বর নেই। অনেক গাড়িতে এর ভেতরেই Intake Air Temp (IAT) Sensor থাকে।'),
+  'P0102': LocRef('maf', 'একটাই Sensor, কোনো নম্বর নেই। অনেক গাড়িতে এর ভেতরেই Intake Air Temp (IAT) Sensor থাকে।'),
+  'P0103': LocRef('maf', 'একটাই Sensor, কোনো নম্বর নেই। অনেক গাড়িতে এর ভেতরেই Intake Air Temp (IAT) Sensor থাকে।'),
+  'P0110': LocRef('iat', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0112': LocRef('iat', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0113': LocRef('iat', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0115': LocRef('ect', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0116': LocRef('therm', 'Thermostat ও Coolant Temp Sensor, দুটোই একই Housing এর কাছে।'),
+  'P0117': LocRef('ect', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0118': LocRef('ect', 'একটাই Sensor, কোনো নম্বর নেই।'),
+  'P0120': LocRef('tps', 'Sensor A = প্রথম Sensor (Throttle বা Pedal)। নিরাপত্তার জন্য ২টা Sensor একসাথে থাকে।'),
+  'P0121': LocRef('tps', 'Sensor A = প্রথম Sensor (Throttle বা Pedal)। নিরাপত্তার জন্য ২টা Sensor একসাথে থাকে।'),
+  'P0122': LocRef('tps', 'Sensor A = প্রথম Sensor (Throttle বা Pedal)। নিরাপত্তার জন্য ২টা Sensor একসাথে থাকে।'),
+  'P0123': LocRef('tps', 'Sensor A = প্রথম Sensor (Throttle বা Pedal)। নিরাপত্তার জন্য ২টা Sensor একসাথে থাকে।'),
+  'P0125': LocRef('therm', 'Thermostat ও Coolant Temp Sensor, দুটোই একই Housing এর কাছে।'),
+  'P0128': LocRef('therm', 'Thermostat ও Coolant Temp Sensor, দুটোই একই Housing এর কাছে।'),
+  'P0130': LocRef('o2s1', 'Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে। V6 / V8 এ Bank 1 = যে সারিতে ১ নম্বর Cylinder আছে।'),
+  'P0131': LocRef('o2s1', 'Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে। V6 / V8 এ Bank 1 = যে সারিতে ১ নম্বর Cylinder আছে।'),
+  'P0132': LocRef('o2s1', 'Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে। V6 / V8 এ Bank 1 = যে সারিতে ১ নম্বর Cylinder আছে।'),
+  'P0133': LocRef('o2s1', 'Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে। V6 / V8 এ Bank 1 = যে সারিতে ১ নম্বর Cylinder আছে।'),
+  'P0135': LocRef('o2s1', 'Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে। V6 / V8 এ Bank 1 = যে সারিতে ১ নম্বর Cylinder আছে।'),
+  'P0136': LocRef('o2s2', 'Bank 1, Sensor 2 = পিছনেরটা (২ নম্বর), Converter এর পরে।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে।'),
+  'P0138': LocRef('o2s2', 'Bank 1, Sensor 2 = পিছনেরটা (২ নম্বর), Converter এর পরে।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে।'),
+  'P0140': LocRef('o2s2', 'Bank 1, Sensor 2 = পিছনেরটা (২ নম্বর), Converter এর পরে।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে।'),
+  'P0141': LocRef('o2s2', 'Bank 1, Sensor 2 = পিছনেরটা (২ নম্বর), Converter এর পরে।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\n৪ সিলিন্ডার ইঞ্জিনে শুধু Bank 1 থাকে।'),
+  'P0171': LocRef('trim1', 'Bank 1 = ১ নম্বর Cylinder যে সারিতে আছে সেই সারি। ৪ সিলিন্ডার ইঞ্জিনে একটাই সারি, তাই সবসময় Bank 1।'),
+  'P0172': LocRef('trim1', 'Bank 1 = ১ নম্বর Cylinder যে সারিতে আছে সেই সারি। ৪ সিলিন্ডার ইঞ্জিনে একটাই সারি, তাই সবসময় Bank 1।'),
+  'P0174': LocRef('trim2', 'Bank 2 = ১ নম্বর Cylinder যে সারিতে নেই সেই সারি। ৪ সিলিন্ডার ইঞ্জিনে Bank 2 থাকেই না।'),
+  'P0175': LocRef('trim2', 'Bank 2 = ১ নম্বর Cylinder যে সারিতে নেই সেই সারি। ৪ সিলিন্ডার ইঞ্জিনে Bank 2 থাকেই না।'),
+  'P0191': LocRef('fuelrail', 'একটাই Sensor।'),
+  'P0192': LocRef('fuelrail', 'একটাই Sensor।'),
+  'P0193': LocRef('fuelrail', 'একটাই Sensor।'),
+  'P0200': LocRef('inj', 'কোন Cylinder এর Injector, code এ বলা নেই। সব Injector এর Connector দেখুন।'),
+  'P0201': LocRef('inj', 'Cylinder 1 এর Injector। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন (অনেক সময় Coil বা Plug Wire এ নম্বর লেখা থাকে)।'),
+  'P0202': LocRef('inj', 'Cylinder 2 এর Injector। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন (অনেক সময় Coil বা Plug Wire এ নম্বর লেখা থাকে)।'),
+  'P0203': LocRef('inj', 'Cylinder 3 এর Injector। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন (অনেক সময় Coil বা Plug Wire এ নম্বর লেখা থাকে)।'),
+  'P0204': LocRef('inj', 'Cylinder 4 এর Injector। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন (অনেক সময় Coil বা Plug Wire এ নম্বর লেখা থাকে)।'),
+  'P0219': LocRef('rpm', ''),
+  'P0220': LocRef('tps', 'Sensor B = দ্বিতীয় Sensor। ECM দুই Sensor এর মান মেলায়।'),
+  'P0222': LocRef('tps', 'Sensor B = দ্বিতীয় Sensor। ECM দুই Sensor এর মান মেলায়।'),
+  'P0223': LocRef('tps', 'Sensor B = দ্বিতীয় Sensor। ECM দুই Sensor এর মান মেলায়।'),
+  'P0299': LocRef('turbo', ''),
+  'P0300': LocRef('miss_all', 'সব Cylinder দেখতে হবে।'),
+  'P0301': LocRef('miss_n', 'Cylinder 1। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0302': LocRef('miss_n', 'Cylinder 2। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0303': LocRef('miss_n', 'Cylinder 3। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0304': LocRef('miss_n', 'Cylinder 4। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0305': LocRef('miss_n', 'Cylinder 5। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0306': LocRef('miss_n', 'Cylinder 6। ১ নম্বর Cylinder কোনটা তা গাড়ির Manual বা Firing Order এ দেখুন।'),
+  'P0316': LocRef('miss_all', 'সব Cylinder দেখতে হবে।'),
+  'P0325': LocRef('knock', 'Knock Sensor 1 = প্রথমটা।'),
+  'P0328': LocRef('knock', 'Knock Sensor 1 = প্রথমটা।'),
+  'P0330': LocRef('knock', 'Knock Sensor 2 = দ্বিতীয়টা (অন্য সারিতে বা অন্য পাশে)। ৪ সিলিন্ডারে অনেক সময় ১টাই থাকে।'),
+  'P0335': LocRef('ckp', 'Sensor A = একটাই Crankshaft Sensor।'),
+  'P0336': LocRef('ckp', 'Sensor A = একটাই Crankshaft Sensor।'),
+  'P0340': LocRef('cmp', 'Sensor A = প্রথম Camshaft Sensor (সাধারণত Intake Camshaft এর, Bank 1)।'),
+  'P0341': LocRef('cmp', 'Sensor A = প্রথম Camshaft Sensor (সাধারণত Intake Camshaft এর, Bank 1)।'),
+  'P0342': LocRef('cmp', 'Sensor A = প্রথম Camshaft Sensor (সাধারণত Intake Camshaft এর, Bank 1)।'),
+  'P0351': LocRef('coil', 'Coil A = সাধারণত 1 নম্বর Cylinder এর Coil (গাড়ি ভেদে আলাদা হতে পারে)।'),
+  'P0352': LocRef('coil', 'Coil B = সাধারণত 2 নম্বর Cylinder এর Coil (গাড়ি ভেদে আলাদা হতে পারে)।'),
+  'P0353': LocRef('coil', 'Coil C = সাধারণত 3 নম্বর Cylinder এর Coil (গাড়ি ভেদে আলাদা হতে পারে)।'),
+  'P0354': LocRef('coil', 'Coil D = সাধারণত 4 নম্বর Cylinder এর Coil (গাড়ি ভেদে আলাদা হতে পারে)।'),
+  'P0400': LocRef('egr', 'একটাই EGR Valve।'),
+  'P0401': LocRef('egr', 'একটাই EGR Valve।'),
+  'P0402': LocRef('egr', 'একটাই EGR Valve।'),
+  'P0403': LocRef('egr', 'একটাই EGR Valve।'),
+  'P0420': LocRef('cat1', 'Bank 1।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\nConverter থাকে ১ নম্বর ও ২ নম্বর Sensor এর মাঝখানে।'),
+  'P0421': LocRef('cat1', 'Bank 1।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer\n\nConverter থাকে ১ নম্বর ও ২ নম্বর Sensor এর মাঝখানে।'),
+  'P0430': LocRef('cat2', 'Bank 2 = ১ নম্বর Cylinder এর উল্টো সারি। ৪ সিলিন্ডার গাড়িতে Bank 2 থাকেই না।'),
+  'P0431': LocRef('cat2', 'Bank 2 = ১ নম্বর Cylinder এর উল্টো সারি। ৪ সিলিন্ডার গাড়িতে Bank 2 থাকেই না।'),
+  'P0440': LocRef('evap_leak', ''),
+  'P0441': LocRef('evap_purge', 'একটাই Purge Valve।'),
+  'P0442': LocRef('evap_leak', ''),
+  'P0443': LocRef('evap_purge', 'একটাই Purge Valve।'),
+  'P0446': LocRef('evap_vent', 'একটাই Vent Valve।'),
+  'P0450': LocRef('evap_press', 'একটাই Sensor।'),
+  'P0451': LocRef('evap_press', 'একটাই Sensor।'),
+  'P0455': LocRef('evap_leak', ''),
+  'P0456': LocRef('evap_leak', ''),
+  'P0460': LocRef('fuellevel', 'একটাই Sensor।'),
+  'P0461': LocRef('fuellevel', 'একটাই Sensor।'),
+  'P0463': LocRef('fuellevel', 'একটাই Sensor।'),
+  'P0480': LocRef('fan', 'Fan ১।'),
+  'P0481': LocRef('fan', 'Fan ২ (কিছু গাড়িতে ২টা Fan থাকে)।'),
+  'P0496': LocRef('evap_purge', 'একটাই Purge Valve।'),
+  'P0497': LocRef('evap_purge', 'একটাই Purge Valve।'),
+  'P0A80': LocRef('hv_batt', ''),
+  'P0A7F': LocRef('hv_batt', ''),
+  'P0A7D': LocRef('hv_batt', ''),
+  'P0A94': LocRef('hv_inv', 'একটাই Unit।'),
+  'P0A93': LocRef('hv_inv', 'একটাই Unit।'),
+  'P0AA6': LocRef('hv_insul', 'কোনটা লিক করছে নিজে বের করা বিপদজনক।'),
+  'P0AFA': LocRef('hv_batt', ''),
+  'P3000': LocRef('hv_batt', ''),
+  'P3011': LocRef('hv_batt', 'Battery Block 1 দুর্বল (Pack এর ভেতরের 1 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3012': LocRef('hv_batt', 'Battery Block 2 দুর্বল (Pack এর ভেতরের 2 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3013': LocRef('hv_batt', 'Battery Block 3 দুর্বল (Pack এর ভেতরের 3 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3014': LocRef('hv_batt', 'Battery Block 4 দুর্বল (Pack এর ভেতরের 4 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3015': LocRef('hv_batt', 'Battery Block 5 দুর্বল (Pack এর ভেতরের 5 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3016': LocRef('hv_batt', 'Battery Block 6 দুর্বল (Pack এর ভেতরের 6 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P3023': LocRef('hv_batt', 'Battery Block 13 দুর্বল (Pack এর ভেতরের 13 নম্বর Block)। Block খুলে Voltage মাপা HV বিশেষজ্ঞের কাজ।'),
+  'P0700': LocRef('trans_gen', 'এই code একা কিছু বলে না। Transmission এর অন্য code দেখুন।'),
+  'P0705': LocRef('trans_range', 'একটাই Switch।'),
+  'P0710': LocRef('trans_valve', 'Fluid Temp Sensor।'),
+  'P0715': LocRef('trans_speed', 'Input / Turbine Speed Sensor।'),
+  'P0720': LocRef('trans_speed', 'Output Speed Sensor।'),
+  'P0730': LocRef('trans_gen', ''),
+  'P0741': LocRef('trans_gen', ''),
+  'P0750': LocRef('trans_valve', 'Shift Solenoid A।'),
+  'P0755': LocRef('trans_valve', 'Shift Solenoid B।'),
+  'P0760': LocRef('trans_valve', 'Shift Solenoid C।'),
+  'P0770': LocRef('trans_valve', 'Shift Solenoid E।'),
+  'P0780': LocRef('trans_gen', ''),
+  'P0793': LocRef('trans_speed', 'Intermediate Shaft Speed Sensor।'),
+  'P0841': LocRef('trans_valve', 'Fluid Pressure Sensor A।'),
+  'P0846': LocRef('trans_valve', 'Fluid Pressure Sensor B।'),
+  'P17F0': LocRef('unknown', ''),
+  'P17F1': LocRef('unknown', ''),
+  'P1715': LocRef('trans_speed', 'Input Speed Sensor (Primary Pulley), Nissan CVT।'),
+  'P1777': LocRef('trans_valve', 'CVT Step Motor (Nissan)।'),
+  'P1778': LocRef('trans_valve', 'CVT Step Motor (Nissan)।'),
+  'P1120': LocRef('unknown', ''),
+  'P1121': LocRef('unknown', ''),
+  'P1125': LocRef('unknown', ''),
+  'P1126': LocRef('unknown', ''),
+  'P1604': LocRef('unknown', ''),
+  'P1605': LocRef('unknown', ''),
+  'P1600': LocRef('unknown', ''),
+  'P1586': LocRef('unknown', ''),
+  'P1560': LocRef('unknown', ''),
+  'P0504': LocRef('brake_sw', 'Switch A ও B দুইটা সিগনাল থাকে, দুইটা মেলে না।'),
+  'P1148': LocRef('trim1', 'Bank 1 = ১ নম্বর Cylinder যে সারিতে আছে সেই সারি। ৪ সিলিন্ডার ইঞ্জিনে একটাই সারি, তাই সবসময় Bank 1।'),
+  'P1168': LocRef('unknown', ''),
+  'P1610': LocRef('immo', ''),
+  'P1614': LocRef('immo', ''),
+  'P1800': LocRef('loc_unknown', ''),
+  'P1298': LocRef('loc_unknown', ''),
+  'P1457': LocRef('evap_leak', ''),
+  'P2422': LocRef('evap_vent', 'একটাই Vent Valve।'),
+  'P2610': LocRef('ecm', ''),
+  'P2227': LocRef('baro', 'একটাই Sensor।'),
+  'C1201': LocRef('abs', ''),
+  'C1223': LocRef('abs', ''),
+  'C1241': LocRef('abs', ''),
+  'U0100': LocRef('net', 'ECM (ইঞ্জিন কম্পিউটার) এর সাথে যোগাযোগ নেই।'),
+  'U0129': LocRef('net', 'Brake (ABS) Module এর সাথে যোগাযোগ নেই। এটা Engine Bay তে Master Cylinder এর কাছে।'),
+  'P0606': LocRef('ecm', ''),
+  'P0600': LocRef('ecm', ''),
+  'P0601': LocRef('ecm', ''),
+  'P0602': LocRef('ecm', ''),
+  'P0603': LocRef('ecm', ''),
+  'P0604': LocRef('ecm', ''),
+  'P0605': LocRef('ecm', ''),
+  'P0607': LocRef('ecm', ''),
+  'P0608': LocRef('ecm', ''),
+  'P0609': LocRef('ecm', ''),
+  'P0610': LocRef('ecm', ''),
+  'P1611': LocRef('immo', ''),
+  'P1612': LocRef('immo', ''),
+  'P1620': LocRef('unknown', ''),
+  'P1621': LocRef('unknown', ''),
+  'P1622': LocRef('unknown', ''),
+  'P1623': LocRef('unknown', ''),
+  'B2799': LocRef('immo', ''),
+  'B2780': LocRef('unknown', ''),
+  'U0101': LocRef('net', 'TCM (Gearbox Computer) এর সাথে যোগাযোগ নেই।'),
+  'U0102': LocRef('net', 'Transfer Case (4WD) Module এর সাথে যোগাযোগ নেই।'),
+  'U0131': LocRef('net', 'Power Steering Module এর সাথে যোগাযোগ নেই।'),
+  'U0140': LocRef('net', 'BCM (Body Computer) এর সাথে যোগাযোগ নেই। সাধারণত Dashboard এর নিচে।'),
+  'U0155': LocRef('net', 'Meter (Instrument Cluster) এর সাথে যোগাযোগ নেই। এটা Dashboard এ Steering এর পিছনে।'),
+  'U0164': LocRef('net', 'AC (HVAC) Module এর সাথে যোগাযোগ নেই। সাধারণত Dashboard এর মাঝখানে।'),
+  'U0401': LocRef('net', 'ECM থেকে ভুল data আসছে।'),
+  'U1000': LocRef('net', 'CAN যোগাযোগে সাধারণ সমস্যা।'),
+  'P0A1F': LocRef('hv_batt', ''),
+  'P0A2F': LocRef('unknown', ''),
+  'P0A3F': LocRef('unknown', ''),
+  'P0A9E': LocRef('unknown', ''),
+  'P0B3A': LocRef('unknown', ''),
+  'P3101': LocRef('unknown', ''),
+  'P3105': LocRef('unknown', ''),
+  'P3106': LocRef('unknown', ''),
+  'P1100': LocRef('unknown', ''),
+  'P1127': LocRef('unknown', ''),
+  'P1128': LocRef('unknown', ''),
+  'P1129': LocRef('unknown', ''),
+  'P1130': LocRef('unknown', ''),
+  'P1133': LocRef('o2s1', 'A/F Sensor, Bank 1, Sensor 1 = সামনেরটা (১ নম্বর)।\n\nইঞ্জিন ➜ [১ নম্বর Sensor] ➜ Converter ➜ [২ নম্বর Sensor] ➜ Silencer'),
+  'P1200': LocRef('fp_relay', ''),
+  'P1300': LocRef('coil', 'Cylinder ১ এর Igniter (Toyota)।'),
+  'P1310': LocRef('coil', 'Cylinder ২ এর Igniter (Toyota)।'),
+  'P1335': LocRef('ckp', 'Sensor A। সিগনাল শুধু Cranking (Start দেওয়ার) সময় নেই।'),
+  'P1349': LocRef('vvt', 'Bank 1 এর VVT / OCV (Toyota)।'),
+  'P1410': LocRef('unknown', ''),
+  'P1500': LocRef('starter', ''),
+  'P1656': LocRef('vvt', 'Bank 1 এর VVT / OCV (Toyota)।'),
+  'P1780': LocRef('trans_range', 'একটাই Switch।'),
+  'P1259': LocRef('vtec', ''),
+  'P1456': LocRef('evap_leak', ''),
+  'P2646': LocRef('vtec', ''),
+  'P2647': LocRef('vtec', ''),
+  'P1212': LocRef('net', 'TCS (Traction Control) এর যোগাযোগ লাইন।'),
+  'P1217': LocRef('overheat', ''),
+  'P1574': LocRef('unknown', ''),
+  'P0868': LocRef('trans_valve', 'চাপ কম। কারণ Oil কম, Filter বন্ধ বা Pump সমস্যা হতে পারে।'),
+  'C1202': LocRef('unknown', ''),
+  'C1249': LocRef('unknown', ''),
+  'C1336': LocRef('gsensor', ''),
+  'B1000': LocRef('airbag', ''),
+  'B1100': LocRef('airbag', ''),
+  'B1421': LocRef('airbag', ''),
+  'B1650': LocRef('airbag', ''),
+  'P0046': LocRef('turbo', ''),
+  'P0087': LocRef('fuelrail', 'একটাই Sensor। Fuel চাপ কম হলে Fuel Filter ও Pump ও দেখুন।'),
+  'P2002': LocRef('dpf', ''),
+  'P2135': LocRef('tps', 'Sensor A ও Sensor B এর মান মিলছে না। দুইটার একটা খারাপ বা Connector এ সমস্যা।'),
+};
+
+// Cylinders per model. 0 = not sure (check the engine).
+const Map<String, int> modelCyl = {
+  'Allion': 4, 'Premio': 4, 'Axio': 4, 'Corolla': 4, 'Corolla Cross': 4,
+  'Aqua': 4, 'Prius': 4, 'Noah': 4, 'Voxy': 4, 'Esquire': 4, 'C-HR': 4,
+  'Fielder': 4, 'Grace/City': 4, 'Civic': 4, 'Vezel': 4, 'Fit Hybrid': 4,
+  'CR-V': 4, 'HR-V': 4, 'Insight': 4, 'BR-V': 4, 'X-Trail': 4, 'Sunny': 4,
+  'Juke': 4, 'Note e-POWER': 3, 'Dayz': 3, 'March': 3, 'Xpander': 4,
+  'Lancer': 4, 'Eclipse Cross': 4,
+};
+
+// Admin prices and car notes from data.json (prices, carNotes) win.
+Map<String, String> extraPrices = {};
+Map<String, String> extraCarNotes = {};
+
+// Checked online (see notes in the reply). Only for sensors that exist on that car.
+String? verifiedNote(Car c, String g) {
+  if (c.model == 'Noah' && c.year <= 2007) {
+    if (g == 'o2s1') {
+      return 'Noah (৬০ সিরিজ, ২০০১-০৭): সামনের O2 Sensor Exhaust Manifold এ, Collector এর পাশে। Bonnet খুললে পাওয়া যায়, কিন্তু আগে Manifold এর Heat Shield Cover (৪টা Nut) খুলতে হয়।';
+    }
+    if (g == 'o2s2') {
+      return 'Noah (৬০ সিরিজ): পিছনের O2 Sensor Exhaust System এ, Converter এর কাছে (গাড়ির নিচে)।';
+    }
+  }
+  if (c.model == 'Prius' && c.year >= 2003 && c.year <= 2009) {
+    if (g == 'o2s1') {
+      return 'Prius (Gen 2, ২০০৩-০৯): A/F Sensor Exhaust Manifold এ, Converter এর সামনে।';
+    }
+    if (g == 'o2s2') {
+      return 'Prius (Gen 2): O2 Sensor Converter এর নিচে, Pipe এর পাশ থেকে বের হওয়া।';
+    }
+  }
+  return null;
+}
+
+// Less sure: found for another model of the same maker.
+String? softNote(Car c, String g) {
+  if (g != 'o2s1' && g != 'o2s2' && g != 'cat1') return null;
+  if (c.brand == 'Honda') {
+    return 'Honda Fit (২০০৭-০৮) এ যাচাই করা: Sensor 1 Exhaust Manifold এ, 4-1 Collector এর পরে। Sensor 2 Converter এর গায়ে লাগানো। আপনার মডেলে একই রকম হওয়ার সম্ভাবনা, নিজে মিলিয়ে নিন।';
+  }
+  if (c.model == 'Corolla') {
+    return 'Corolla তে (একটা DIY সাইটের তথ্য): Sensor 1 ইঞ্জিনের পিছন-মুখী Exhaust Manifold এ। Sensor 2 Converter এর পরে, নিচে। নিজে মিলিয়ে নিন।';
+  }
+  return null;
+}
+
+Widget locBox(String text, Color bg, [Color fg = Colors.white]) => Card(
+      color: bg,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: SizedBox(
+          width: double.infinity,
+          child: Text(text,
+              style: TextStyle(fontSize: 17, height: 1.45, color: fg)),
+        ),
+      ),
+    );
+
+Widget locStep(int n, String text, Color color) => Card(
+      color: color,
+      child: ListTile(
+        leading: CircleAvatar(
+            backgroundColor: Colors.white,
+            foregroundColor: color,
+            child: Text('$n')),
+        title: Text(text,
+            style: TextStyle(
+                fontSize: 17,
+                color: color == kLocYellow ? Colors.black : Colors.white)),
+      ),
+    );
+
+List<Widget> carBoxes(Car c, String g) {
+  final out = <Widget>[];
+  final cyl = modelCyl[c.model] ?? 0;
+  final mine = extraCarNotes['${c.model}|$g'] ?? '';
+  final ver = verifiedNote(c, g);
+  final soft = softNote(c, g);
+  const exhaustGroups = {'o2s1', 'o2s2', 'cat1', 'trim1'};
+  const bank2Groups = {'trim2', 'cat2'};
+  if (mine.isNotEmpty) {
+    out.add(locBox('🟢 ${c.model} এ যাচাই করা (Admin):\n$mine', kLocDarkGreen));
+  } else if (ver != null) {
+    out.add(locBox('🟢 ${c.model} এ যাচাই করা (Online):\n$ver', kLocDarkGreen));
+  }
+  if (cyl > 0 && bank2Groups.contains(g)) {
+    out.add(locBox(
+        '⚠ আপনার ${c.model} এ সাধারণত $cyl সিলিন্ডার, তাই Bank 2 থাকার কথা না। এই code সাধারণত আসে না। আবার Scan করে দেখুন, নিশ্চিত হতে গাড়ির ইঞ্জিন কত সিলিন্ডার দেখুন।',
+        kLocOrange));
+  } else if (cyl > 0 && exhaustGroups.contains(g)) {
+    out.add(locBox(
+        '🚗 আপনার ${c.model} এ সাধারণত $cyl সিলিন্ডারের ইঞ্জিন, একটাই সারি (Bank 1)। তাই Sensor 1 Manifold এ আর Sensor 2 Converter এর পরে, Bank 2 নেই।',
+        kLocYellow,
+        Colors.black));
+  } else if (cyl == 0 && exhaustGroups.contains(g)) {
+    out.add(locBox(
+        '🚗 আপনার ${c.model} এ কত সিলিন্ডার নিশ্চিত না। ৪ সিলিন্ডারে শুধু Bank 1। V6 / V8 হলে Bank 1 ও Bank 2 আলাদা সারি।',
+        kLocYellow,
+        Colors.black));
+  }
+  if (mine.isEmpty && ver == null) {
+    if (soft != null) {
+      out.add(locBox('🟡 $soft', kLocYellow, Colors.black));
+    }
+    out.add(locBox(
+        '🔴 ${c.brand} ${c.model} এর ঠিক জায়গা (কোন দিকে, কোন Bolt এর নিচে) Online এ যাচাই করতে পারিনি। উপরের সাধারণ নিয়ম ধরে খুঁজুন। নিশ্চিত না হলে অনুমানে Part কিনবেন না। আপনি গাড়িতে দেখে নিলে Admin কে জানান, App এ যোগ করে দেওয়া হবে।',
+        kLocRed));
+  }
+  return out;
+}
+
+List<Widget> locationSection(String code, Fault f) {
+  final ref = codeLoc[code];
+  final g = ref == null ? null : locGroups[ref.group];
+  if (ref == null || g == null) return const [];
+  final w = <Widget>[heading('📍 কোন Part, কোথায় আছে')];
+  if (g.unknown) {
+    w.add(locBox('🔴 ${g.where}', kLocRed));
+    return w;
+  }
+  w.add(locBox('🔧 Part: ${g.part}', kLocBlue));
+  w.add(locBox('📍 কোথায় আছে:\n${g.where}', kLocGreen));
+  if (ref.number.isNotEmpty) {
+    w.add(locBox('🔢 কয় নম্বর:\n${ref.number}', kLocOrange));
+  }
+  final c = app.car;
+  if (c == null) {
+    w.add(locBox(
+        '🚗 গাড়ি select করা নেই। গাড়ি select করলে এখানে আপনার গাড়ির হিসাব দেখাবে।',
+        kLocYellow,
+        Colors.black));
+  } else {
+    w.addAll(carBoxes(c, ref.group));
+  }
+  final custom = extraPrices[ref.group] ?? '';
+  final price = custom.isNotEmpty
+      ? custom
+      : (g.price.isNotEmpty ? g.price : 'ঠিক দাম Online এ পাইনি।');
+  w.add(locBox(
+      '💰 দাম: $price\nখরচ আন্দাজ: ${f.cost}\n(Original / Copy ও দোকান ভেদে দাম আলাদা। কেনার আগে ২-৩ দোকানে জিজ্ঞাসা করুন।)',
+      kLocYellow,
+      Colors.black));
+  if (g.todo.isNotEmpty) {
+    w.add(heading('🛠 এই Part এ কি করবেন'));
+    for (int i = 0; i < g.todo.length; i++) {
+      w.add(locStep(i + 1, g.todo[i], kLocColors[i % kLocColors.length]));
+    }
+  }
+  return w;
+}
+
+// Short text for the Customer Care chat.
+String locShort(String code) {
+  final ref = codeLoc[code];
+  final g = ref == null ? null : locGroups[ref.group];
+  if (g == null || g.unknown) return '';
+  return '${g.part} - ${g.where}';
 }
 
 // -------------------------------------------------------------
@@ -3100,7 +3873,9 @@ class _CarePageState extends State<CarePage> {
       final f = faultOf(c);
       final simple = extraCodes[c] ?? dtcBn[c] ?? absBn[c];
       if (f != null) {
-        answers.add('$c: ${f.problem}\nকারণ: ${f.why}\nকরণীয়: ${f.fix.join(", ")}');
+        final loc = locShort(c);
+        answers.add('$c: ${f.problem}\nকারণ: ${f.why}\nকরণীয়: ${f.fix.join(", ")}' +
+            (loc.isEmpty ? '' : '\nজায়গা: $loc'));
       } else if (simple != null) {
         answers.add('$c: $simple');
       }
@@ -3516,13 +4291,13 @@ const Map<String, Fault> faultsB1 = {
   'P0AA6': Fault('High Voltage (HV) ইনসুলেশন লিক। বিপদজনক!', w_hvx, x_hvx, c_hvx, r_hvx),
   'P0AFA': Fault('Hybrid Battery সিস্টেমের ভোল্টেজ কম।', w_hv, x_hv, c_hv, r_hv),
   'P3000': Fault('HV Battery সিস্টেমে ফল্ট (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3011': Fault('Hybrid Battery এর block -2999 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3012': Fault('Hybrid Battery এর block -2998 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3013': Fault('Hybrid Battery এর block -2997 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3014': Fault('Hybrid Battery এর block -2996 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3015': Fault('Hybrid Battery এর block -2995 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3016': Fault('Hybrid Battery এর block -2994 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
-  'P3023': Fault('Hybrid Battery এর block -2987 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3011': Fault('Hybrid Battery এর block 1 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3012': Fault('Hybrid Battery এর block 2 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3013': Fault('Hybrid Battery এর block 3 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3014': Fault('Hybrid Battery এর block 4 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3015': Fault('Hybrid Battery এর block 5 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3016': Fault('Hybrid Battery এর block 6 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
+  'P3023': Fault('Hybrid Battery এর block 13 দুর্বল হয়ে গেছে (Toyota)।', w_hv, x_hv, c_hv, r_hv, 'এটা maker এর নিজস্ব code। অর্থ মডেল ভেদে আলাদা হতে পারে, Techstream / HDS / service manual দিয়ে নিশ্চিত করুন।'),
   'P0700': Fault('Transmission control সিস্টেম (TCM) অন্য কোনো code এর কারণে MIL চালু করেছে।', w_tcm, x_tcm, c_tcm, r_tcm),
   'P0705': Fault('Transmission range (P R N D) সেন্সর সার্কিটে সমস্যা।', w_range, x_range, c_range, r_range),
   'P0710': Fault('Transmission fluid temp সেন্সর সার্কিটে সমস্যা।', w_tft, x_tft, c_tft, r_tft),
@@ -5399,7 +6174,7 @@ class _SettingsPageState extends State<SettingsPage> {
           BigButton('Scan করার নিয়ম', Icons.menu_book,
               const Color(0xFF6A1B9A), () => go(context, const GuidePage())),
           const SizedBox(height: 10),
-          const Text('RS Auto Scan v10', textAlign: TextAlign.center),
+          const Text('RS Auto Scan v11', textAlign: TextAlign.center),
         ]),
       ),
     );
@@ -5432,7 +6207,7 @@ class _UpdatePageState extends State<UpdatePage> {
           backgroundColor: const Color(0xFF2E7D32)),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(14), children: [
-          infoBox('RS Auto Scan v10', const Color(0xFF263859)),
+          infoBox('RS Auto Scan v11', const Color(0xFF263859)),
           heading('Admin এর Notice'),
           for (final n in serverNotices)
             infoBox('📢 $n', const Color(0xFF8B0000)),
@@ -7769,4 +8544,4 @@ rqpEYo605etdXUaBZbUnC805+tdXUTILak+2R81pLQkRjBxzXV1Z5joBFAC0hI5/wrITAfrpuBXV1KkM
 tqSMkIcfdXV1WuUCzQ20jmCfLseW6msxKf2EHyP511dWzpv60ROX+mySLwqwOldXV2WcpjWqpcj3T8q6upeTyjsfJSeurq6uazWj
 /9k=
 ''';
-// END OF FILE - TOTAL LINES: 7772
+// END OF FILE - TOTAL LINES: 8547
