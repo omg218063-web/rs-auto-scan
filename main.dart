@@ -1,6 +1,6 @@
 // =============================================================
 // RS AUTO SCAN - Car Diagnostic
-// RS AUTO SCAN - Version 11
+// RS AUTO SCAN - Version 12
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
@@ -11,6 +11,7 @@ import 'package:bluetooth_serial_next/bluetooth_serial_next.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2007,9 +2008,31 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   final box = TextEditingController(text: app.garage);
+  int unread = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    refreshBell();
+  }
+
+  // Shows saved notices at once, then asks the server if online.
+  Future<void> refreshBell() async {
+    await loadNoticeCache();
+    if (mounted) setState(() => unread = unreadCount());
+    await fetchNotices();
+    if (mounted) setState(() => unread = unreadCount());
+  }
 
   void openPage(Widget page) =>
       Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  Future<void> openNotices() async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const NoticeListPage()));
+    await loadNoticeCache();
+    if (mounted) setState(() => unread = unreadCount());
+  }
 
   Widget accountBox(
       String title, IconData icon, Color color, VoidCallback onTap) {
@@ -2049,6 +2072,25 @@ class _ProfilePageState extends State<ProfilePage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (unread > 0)
+          Card(
+            color: const Color(0xFFC62828),
+            child: ListTile(
+              leading: const Icon(Icons.notifications_active,
+                  size: 36, color: Colors.white),
+              title: Text('🔔 নতুন নোটিশ ${unread}টা',
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.bold)),
+              subtitle: const Text('দেখতে এখানে চাপুন'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: openNotices,
+            ),
+          )
+        else if (noticeCache.isNotEmpty)
+          TextButton.icon(
+              onPressed: openNotices,
+              icon: const Icon(Icons.notifications_none),
+              label: const Text('আগের Notice দেখুন')),
         const Icon(Icons.garage, size: 90, color: kOrange),
         const SizedBox(height: 16),
         TextField(
@@ -2095,7 +2137,7 @@ class _ProfilePageState extends State<ProfilePage> {
               const Color(0xFFE65100), () => openPage(const OffersPage())),
         ]),
         const SizedBox(height: 14),
-        const Text('RS Auto Scan v11\nv11 Sensor Location\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
+        const Text('RS Auto Scan v12\nv12 - Notice + 3 Step Care\nAutel Style (Diagnostics + Service + ADAS + Shop Manager + Settings + Update)\nDhaka, Bangladesh',
             textAlign: TextAlign.center),
       ],
     );
@@ -3025,34 +3067,151 @@ class DetailPage extends StatelessWidget {
             infoBox(absBn[code] ?? meaningOf(code), const Color(0xFF37474F)),
             infoBox('এই code এর বিস্তারিত এখনো app এ নেই।',
                 const Color(0xFF5A4300)),
+            BigButton('Customer Care এ জিজ্ঞাসা করুন', Icons.support_agent, kBlue,
+                () {
+              Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => CarePage(question: code)));
+            }),
           ] else ...[
-            if (f.note.isNotEmpty)
-              infoBox('⚠ ${f.note}', const Color(0xFF8B0000)),
-            heading('সমস্যা কি'),
-            infoBox(f.problem, const Color(0xFF5D1F1F)),
-            ...locationSection(code, f),
+            // ===== UPPER BOX: only the problem =====
+            problemBox(code, f),
+            const SizedBox(height: 6),
             heading('কেন হইছে (সম্ভাব্য কারণ)'),
             infoBox(f.why, const Color(0xFF37474F)),
-            heading('কি কি চেক / চেঞ্জ করতে হবে'),
-            for (int i = 0; i < f.fix.length; i++)
-              stepCard(i + 1, f.fix[i], kBlue),
-            heading('খরচ কেমন'),
-            infoBox('${f.cost} (আন্দাজ, দাম গাড়ি ও দোকান ভেদে আলাদা)',
-                const Color(0xFF37474F)),
             heading('না করলে কি হবে'),
             infoBox(f.risk, const Color(0xFF5A4300)),
+            const SizedBox(height: 10),
+            BigButton('Customer Care এ জিজ্ঞাসা করুন', Icons.support_agent, kBlue,
+                () {
+              Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => CarePage(question: code)));
+            }),
+            const SizedBox(height: 10),
+            // ===== LOWER BOX (last): location + what to do + price =====
+            solutionBox(code, f),
           ],
-          BigButton('Customer Care এ জিজ্ঞাসা করুন', Icons.support_agent, kBlue,
-              () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => CarePage(question: code)));
-          }),
         ]),
       ),
     );
   }
+}
+
+// Upper separate box: code, problem, car name.
+Widget problemBox(String code, Fault f) {
+  final car = app.car;
+  return Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: const Color(0xFF5D1F1F),
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: kLocRed, width: 3),
+    ),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('🔴 সমস্যা',
+          style: TextStyle(fontSize: 15, color: Colors.white70)),
+      const SizedBox(height: 6),
+      Text('$code - ${f.problem}',
+          style: const TextStyle(
+              fontSize: 22, fontWeight: FontWeight.bold, height: 1.35)),
+      if (car != null) ...[
+        const SizedBox(height: 8),
+        Text('🚗 ${car.title}',
+            style: const TextStyle(fontSize: 18, color: Colors.white)),
+      ],
+      if (f.note.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text('⚠ ${f.note}',
+            style: const TextStyle(fontSize: 16, color: Color(0xFFFFCDD2))),
+      ],
+    ]),
+  );
+}
+
+// Lower separate box (always last): Part, place, number, what to do, price.
+Widget solutionBox(String code, Fault f) {
+  final ref = codeLoc[code];
+  final hasLoc = ref != null && locGroups[ref.group] != null;
+  final kids = <Widget>[
+    const Text('🛠 Sensor এর জায়গা ও করণীয়',
+        style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+    ...locationSection(code, f),
+  ];
+  if (!hasLoc) {
+    kids.add(heading('কি কি চেক / চেঞ্জ করতে হবে'));
+    for (int i = 0; i < f.fix.length; i++) {
+      kids.add(stepCard(i + 1, f.fix[i], kBlue));
+    }
+    kids.add(locBox(
+        '💰 খরচ আন্দাজ: ${f.cost}\n(দাম গাড়ি ও দোকান ভেদে আলাদা। কেনার আগে ২-৩ দোকানে জিজ্ঞাসা করুন।)',
+        kLocYellow,
+        Colors.black));
+  } else {
+    kids.add(heading('কি কি চেক / চেঞ্জ করতে হবে'));
+    for (int i = 0; i < f.fix.length; i++) {
+      kids.add(stepCard(i + 1, f.fix[i], kBlue));
+    }
+  }
+  return Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(
+      color: const Color(0xFF16222E),
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: kLocOrange, width: 3),
+    ),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: kids),
+  );
+}
+
+// Simple picture of the exhaust line. Highlights the Part of the code.
+Widget sensorDiagram(String group) {
+  const parts = [
+    ['ইঞ্জিন', 'engine'],
+    ['Sensor 1', 'o2s1'],
+    ['Converter', 'cat1'],
+    ['Sensor 2', 'o2s2'],
+    ['Silencer', 'silencer'],
+  ];
+  final items = <Widget>[];
+  for (int i = 0; i < parts.length; i++) {
+    final on = parts[i][1] == group;
+    if (i > 0) {
+      items.add(const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 2),
+          child: Text('➜', style: TextStyle(fontSize: 18))));
+    }
+    items.add(Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: on ? kLocRed : const Color(0xFF37474F),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: on ? kLocYellow : Colors.white24, width: on ? 3 : 1),
+      ),
+      child: Text(parts[i][0],
+          style: TextStyle(
+              fontSize: 15, fontWeight: on ? FontWeight.bold : FontWeight.normal)),
+    ));
+  }
+  return Card(
+    color: const Color(0xFF1C2833),
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('📐 Exhaust এর লাইন (সাধারণ নকশা, লাল = এই code এর Part)',
+            style: TextStyle(fontSize: 15)),
+        const SizedBox(height: 8),
+        Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 6,
+            children: items),
+      ]),
+    ),
+  );
 }
 
 // -------------------------------------------------------------
@@ -3791,6 +3950,9 @@ List<Widget> locationSection(String code, Fault f) {
   if (ref.number.isNotEmpty) {
     w.add(locBox('🔢 কয় নম্বর:\n${ref.number}', kLocOrange));
   }
+  if (ref.group == 'o2s1' || ref.group == 'o2s2' || ref.group == 'cat1') {
+    w.add(sensorDiagram(ref.group));
+  }
   final c = app.car;
   if (c == null) {
     w.add(locBox(
@@ -3894,16 +4056,98 @@ class _CarePageState extends State<CarePage> {
     });
     await Future.delayed(const Duration(milliseconds: 900));
     if (!mounted) return;
+    final local = reply ?? friendReply(text);
+    if (local != null) {
+      // STEP 1: answered inside the app (works offline)
+      setState(() {
+        chat.add({'me': false, 'text': local});
+        if (chat.length > 40) chat = chat.sublist(chat.length - 40);
+        thinking = false;
+      });
+      await Store.write('chat', jsonEncode(chat));
+      return;
+    }
+    // STEP 2: second Customer Care (AI, needs Internet)
     setState(() {
       chat.add({
         'me': false,
-        'text': reply ?? friendReply(text) ??
-            'এটার উত্তর আমার জানা নেই। নিচের "Admin কে পাঠান" চাপুন।'
+        'text':
+            'এক মিনিট Wait করেন, আমি 2য় Customer Care এর সাথে কথা বলতেছি...'
       });
+    });
+    final ai = await askAi(text);
+    if (!mounted) return;
+    setState(() {
+      chat.add(ai);
       if (chat.length > 40) chat = chat.sublist(chat.length - 40);
       thinking = false;
     });
     await Store.write('chat', jsonEncode(chat));
+  }
+
+  // Asks the server (which asks Gemini). Always returns a chat message.
+  Future<Map<String, dynamic>> askAi(String text) async {
+    final first = RegExp(r'[PCBU][0-9][0-9A-F]{3}').firstMatch(text.toUpperCase());
+    final code = first?.group(0) ?? '';
+    var known = '';
+    if (code.isNotEmpty) {
+      final f = faultOf(code);
+      if (f != null) {
+        known = '$code: ${f.problem}. কারণ: ${f.why}';
+        final loc = locShort(code);
+        if (loc.isNotEmpty) known += '. জায়গা: $loc';
+      } else {
+        known = '$code: ${extraCodes[code] ?? dtcBn[code] ?? absBn[code] ?? ''}';
+      }
+      if (known.length > 900) known = known.substring(0, 900);
+    }
+    final carName = app.car?.title ?? '';
+    Map<String, dynamic> nobody(String msg) =>
+        {'me': false, 'text': msg, 'wa': true, 'q': text};
+    if (licenseCode.isEmpty) {
+      return nobody('Activation যাচাই করা যায়নি, তাই 2য় Customer Care এ যাওয়া গেল না।\nনিচে Mechanic এর সাথে কথা বলেন।');
+    }
+    final id = await deviceId();
+    final r = await serverCall(
+        'POST',
+        '/api/ask',
+        {
+          'code': licenseCode,
+          'deviceId': id,
+          'question': text.length > 500 ? text.substring(0, 500) : text,
+          'car': carName,
+          'known': known,
+        },
+        75);
+    if (r == null) {
+      return nobody('Internet নাই বা Server পাওয়া যাচ্ছে না। 2য় Customer Care (AI) চালাতে Internet লাগে। Internet ছাড়া শুধু Scan করা যাবে।\nচাইলে নিচে Mechanic এর সাথে কথা বলেন।');
+    }
+    if (r['ok'] == true && '${r['answer'] ?? ''}'.trim().isNotEmpty) {
+      var words = '${r['video'] ?? ''}'.trim();
+      if (words.isEmpty) {
+        words = '${code.isEmpty ? text : code} $carName fix'.trim();
+      }
+      if (words.length > 120) words = words.substring(0, 120);
+      return {
+        'me': false,
+        'text':
+            '${r['answer']}\n\n⚠ এটা AI এর উত্তর, ভুল হতে পারে। Part কেনার আগে Mechanic এর সাথে মিলিয়ে নিন।',
+        'video':
+            'https://www.youtube.com/results?search_query=${Uri.encodeQueryComponent(words)}',
+        'wa': r['confident'] == false,
+        'q': text,
+      };
+    }
+    switch ('${r['reason'] ?? ''}') {
+      case 'limit':
+        return nobody('আজকের জন্য AI প্রশ্নের সীমা শেষ। পরে আবার চেষ্টা করুন, অথবা Mechanic এর সাথে কথা বলুন।');
+      case 'ai_busy':
+        return nobody('2য় Customer Care এখন ব্যস্ত। একটু পরে চেষ্টা করুন, অথবা Mechanic এর সাথে কথা বলুন।');
+      case 'no_license':
+        return nobody('Activation যাচাই হয়নি। Admin এর সাথে কথা বলুন।');
+      default:
+        return nobody('2য় Customer Care এখন কাজ করছে না। Mechanic এর সাথে কথা বলুন।');
+    }
   }
 
   Future<void> toAdmin() async {
@@ -3958,11 +4202,30 @@ class _CarePageState extends State<CarePage> {
                     alignment: chat[i]['me'] == true
                         ? Alignment.centerRight
                         : Alignment.centerLeft,
-                    child: infoBox(
-                        '${chat[i]['text']}',
-                        chat[i]['me'] == true
-                            ? kBlue
-                            : carePalette[i % carePalette.length]),
+                    child: Column(
+                      crossAxisAlignment: chat[i]['me'] == true
+                          ? CrossAxisAlignment.end
+                          : CrossAxisAlignment.start,
+                      children: [
+                        infoBox(
+                            '${chat[i]['text']}',
+                            chat[i]['me'] == true
+                                ? kBlue
+                                : carePalette[i % carePalette.length]),
+                        if ('${chat[i]['video'] ?? ''}'.isNotEmpty)
+                          BigButton('এই Code এর Video দেখেন', Icons.play_circle,
+                              const Color(0xFFC62828),
+                              () => openLink(context, '${chat[i]['video']}')),
+                        if (chat[i]['wa'] == true)
+                          BigButton('Mechanic এর সাথে কথা বলেন', Icons.chat,
+                              const Color(0xFF1B8E3E), () {
+                            final msg =
+                                'RS Auto Scan প্রশ্ন\n${app.garage}\n${app.car?.title ?? ''}\n${chat[i]['q'] ?? ''}';
+                            openLink(context,
+                                'https://wa.me/$adminPhone?text=${Uri.encodeComponent(msg)}');
+                          }),
+                      ],
+                    ),
                   ),
                 if (thinking)
                   infoBox('RS Auto Scan ভাবতেছে...', const Color(0xFF455A64)),
@@ -6174,7 +6437,7 @@ class _SettingsPageState extends State<SettingsPage> {
           BigButton('Scan করার নিয়ম', Icons.menu_book,
               const Color(0xFF6A1B9A), () => go(context, const GuidePage())),
           const SizedBox(height: 10),
-          const Text('RS Auto Scan v11', textAlign: TextAlign.center),
+          const Text('RS Auto Scan v12\nv12 - Notice + 3 Step Care', textAlign: TextAlign.center),
         ]),
       ),
     );
@@ -6207,7 +6470,7 @@ class _UpdatePageState extends State<UpdatePage> {
           backgroundColor: const Color(0xFF2E7D32)),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(14), children: [
-          infoBox('RS Auto Scan v11', const Color(0xFF263859)),
+          infoBox('RS Auto Scan v12 - Notice + 3 Step Care', const Color(0xFF263859)),
           heading('Admin এর Notice'),
           for (final n in serverNotices)
             infoBox('📢 $n', const Color(0xFF8B0000)),
@@ -6219,6 +6482,9 @@ class _UpdatePageState extends State<UpdatePage> {
           infoBox(
               'App এ আছে: ${knownCodes().length} টা code এর বিস্তারিত।\nOnline থেকে এসেছে: ${extraCodes.length} টা বাড়তি code।',
               const Color(0xFF37474F)),
+          BigButton('সব Notice দেখুন', Icons.campaign, const Color(0xFFC62828),
+              () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const NoticeListPage()))),
           if (busy)
             const Center(child: CircularProgressIndicator())
           else
@@ -6585,35 +6851,294 @@ Future<Map<String, dynamic>?> serverCall(String method, String path,
   }
 }
 
-// Latest notices sent by the admin (null = no internet).
+// -------------------------------------------------------------
+// V12 - NOTICES (saved on the phone, so old ones show offline)
+// -------------------------------------------------------------
+List<Map<String, dynamic>> noticeCache = [];
+Set<String> readNoticeIds = {};
+
+Future<void> loadNoticeCache() async {
+  try {
+    final t = await Store.read('noticeCache');
+    if (t != null) {
+      noticeCache = [
+        for (final n in jsonDecode(t) as List)
+          Map<String, dynamic>.from(n as Map)
+      ];
+    }
+    final r = await Store.read('readNotices');
+    if (r != null) {
+      readNoticeIds = {for (final x in jsonDecode(r) as List) '$x'};
+    }
+    serverNotices = [for (final n in noticeCache) noticeText(n)];
+  } catch (e) {
+    debugPrint('Notice cache load failed: $e');
+  }
+}
+
+String noticeText(Map<String, dynamic> n) {
+  final t = '${n['text'] ?? ''}'.trim();
+  return t.isEmpty ? '📷 ছবির Notice' : t;
+}
+
+int unreadCount() =>
+    noticeCache.where((n) => !readNoticeIds.contains('${n['id']}')).length;
+
+Future<void> markAllRead() async {
+  for (final n in noticeCache) {
+    readNoticeIds.add('${n['id']}');
+  }
+  // keep only ids that still exist, so the list never grows forever
+  final live = {for (final n in noticeCache) '${n['id']}'};
+  readNoticeIds = readNoticeIds.intersection(live);
+  await Store.write('readNotices', jsonEncode(readNoticeIds.toList()));
+}
+
+// Latest notices for this phone (null = no internet / server problem).
 Future<List<Map<String, dynamic>>?> fetchNotices() async {
-  final r = await serverCall('GET', '/api/notices');
-  if (r == null) return null;
-  final list = (r['notices'] as List?) ?? [];
-  final out = [for (final n in list) Map<String, dynamic>.from(n as Map)];
-  serverNotices = [for (final n in out) '${n['text']}'];
+  final id = await deviceId();
+  final r = await serverCall(
+      'POST', '/api/notices', {'code': licenseCode, 'deviceId': id});
+  if (r == null || r['notices'] is! List) return null;
+  final out = [
+    for (final n in r['notices'] as List) Map<String, dynamic>.from(n as Map)
+  ];
+  noticeCache = out;
+  serverNotices = [for (final n in out) noticeText(n)];
+  await Store.write('noticeCache', jsonEncode(out));
+  final live = {for (final n in out) '${n['id']}'};
+  readNoticeIds = readNoticeIds.intersection(live);
+  await Store.write('readNotices', jsonEncode(readNoticeIds.toList()));
   return out;
 }
 
 Future<void> showNewNotice(BuildContext context) async {
+  await loadNoticeCache();
   final list = await fetchNotices();
   if (list == null || list.isEmpty) return;
-  final latest = list.first;
+  final fresh =
+      list.where((n) => !readNoticeIds.contains('${n['id']}')).toList();
+  if (fresh.isEmpty) return;
+  final latest = fresh.first;
   final seen = await Store.read('seenNotice');
   if (seen == '${latest['id']}') return;
   if (!context.mounted) return;
-  await showDialog(
+  final open = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
-      title: const Text('📢 Admin এর Notice'),
-      content: Text('${latest['text']}'),
+      title: const Text('📢 নতুন নোটিশ'),
+      content: Text(
+          '${noticeText(latest)}${(latest['img'] == true) ? '\n\n(ছবি আছে, দেখুন চাপুন)' : ''}'),
       actions: [
         TextButton(
-            onPressed: () => Navigator.pop(c), child: const Text('ঠিক আছে')),
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('পরে')),
+        TextButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('দেখুন')),
       ],
     ),
   );
   await Store.write('seenNotice', '${latest['id']}');
+  if (open == true && context.mounted) {
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const NoticeListPage()));
+  }
+}
+
+// Picture of a notice. Saved in a folder, so it shows offline next time.
+Future<File?> noticeImageFile(String id, {bool download = true}) async {
+  try {
+    final safe = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    if (safe.isEmpty) return null;
+    final dir = Directory('${Directory.systemTemp.path}/rsnotice');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final file = File('${dir.path}/$safe.img');
+    if (await file.exists() && await file.length() > 0) return file;
+    if (!download || serverUrl.isEmpty) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final req = await client.getUrl(Uri.parse('$serverUrl/api/notice/img/$safe'));
+      final res = await req.close().timeout(const Duration(seconds: 40));
+      if (res.statusCode != 200) return null;
+      final bytes = <int>[];
+      await for (final part in res.timeout(const Duration(seconds: 40))) {
+        bytes.addAll(part);
+        if (bytes.length > 1500000) return null;
+      }
+      if (bytes.isEmpty) return null;
+      await file.writeAsBytes(bytes);
+      return file;
+    } finally {
+      client.close();
+    }
+  } catch (e) {
+    debugPrint('Notice image failed: $e');
+    return null;
+  }
+}
+
+class NoticeImage extends StatefulWidget {
+  final String id;
+  const NoticeImage(this.id, {super.key});
+  @override
+  State<NoticeImage> createState() => _NoticeImageState();
+}
+
+class _NoticeImageState extends State<NoticeImage> {
+  File? file;
+  bool done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    noticeImageFile(widget.id).then((f) {
+      if (mounted) setState(() {
+        file = f;
+        done = true;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!done) {
+      return const Padding(
+          padding: EdgeInsets.all(18),
+          child: Center(child: CircularProgressIndicator()));
+    }
+    if (file == null) {
+      return infoBox('📷 ছবিটা এখন আনা গেল না। Internet চালু করে আবার খুলুন।',
+          const Color(0xFF455A64));
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Image.file(file!,
+          fit: BoxFit.contain,
+          errorBuilder: (c, e, st) =>
+              infoBox('📷 ছবি খোলা গেল না', const Color(0xFF455A64))),
+    );
+  }
+}
+
+class NoticeListPage extends StatefulWidget {
+  const NoticeListPage({super.key});
+  @override
+  State<NoticeListPage> createState() => _NoticeListPageState();
+}
+
+class _NoticeListPageState extends State<NoticeListPage> {
+  Set<String> wasNew = {};
+  bool loading = true;
+  bool offline = false;
+
+  @override
+  void initState() {
+    super.initState();
+    start();
+  }
+
+  Future<void> start() async {
+    await loadNoticeCache();
+    wasNew = {
+      for (final n in noticeCache)
+        if (!readNoticeIds.contains('${n['id']}')) '${n['id']}'
+    };
+    await markAllRead();
+    if (mounted) setState(() {});
+    final fresh = await fetchNotices();
+    if (fresh != null) {
+      for (final n in fresh) {
+        if (!readNoticeIds.contains('${n['id']}')) wasNew.add('${n['id']}');
+      }
+      await markAllRead();
+    }
+    if (mounted) {
+      setState(() {
+        loading = false;
+        offline = fresh == null;
+      });
+    }
+  }
+
+  String when(dynamic at) {
+    final ms = at is num ? at.toInt() : int.tryParse('$at') ?? 0;
+    if (ms <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${d.day}/${d.month}/${d.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+          title: const Text('নোটিশ'), backgroundColor: const Color(0xFFC62828)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          if (offline)
+            infoBox('Internet নাই। আগের Notice গুলো দেখাচ্ছে। Online হলে নতুন Notice আসবে।',
+                const Color(0xFF5A4300)),
+          if (loading && noticeCache.isEmpty)
+            const Center(child: CircularProgressIndicator()),
+          if (!loading && noticeCache.isEmpty)
+            infoBox('এখন কোনো Notice নেই।', const Color(0xFF37474F)),
+          for (final n in noticeCache) ...[
+            Card(
+              color: const Color(0xFF263859),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        if (wasNew.contains('${n['id']}'))
+                          Container(
+                            margin: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                                color: const Color(0xFFC62828),
+                                borderRadius: BorderRadius.circular(8)),
+                            child: const Text('নতুন',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
+                        Expanded(
+                            child: Text(
+                                '${n['personal'] == true ? 'শুধু আপনার জন্য • ' : 'সবার জন্য • '}${when(n['at'])}',
+                                style: const TextStyle(
+                                    fontSize: 14, color: Colors.white70))),
+                      ]),
+                      const SizedBox(height: 8),
+                      if ('${n['text'] ?? ''}'.trim().isNotEmpty)
+                        Text('${n['text']}',
+                            style: const TextStyle(fontSize: 18, height: 1.4)),
+                      if (n['img'] == true) ...[
+                        const SizedBox(height: 10),
+                        NoticeImage('${n['id']}'),
+                      ],
+                    ]),
+              ),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+// Opens a web link (YouTube, WhatsApp). If it cannot open, copies it.
+Future<void> openLink(BuildContext context, String url) async {
+  try {
+    final ok =
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (ok) return;
+  } catch (e) {
+    debugPrint('Open link failed: $e');
+  }
+  await Clipboard.setData(ClipboardData(text: url));
+  if (context.mounted) {
+    showMessage(context, 'Link খোলা যায়নি। Copy হয়েছে, Browser এ Paste করুন।');
+  }
 }
 
 void wifiInfo(BuildContext context) {
@@ -8544,4 +9069,4 @@ rqpEYo605etdXUaBZbUnC805+tdXUTILak+2R81pLQkRjBxzXV1Z5joBFAC0hI5/wrITAfrpuBXV1KkM
 tqSMkIcfdXV1WuUCzQ20jmCfLseW6msxKf2EHyP511dWzpv60ROX+mySLwqwOldXV2WcpjWqpcj3T8q6upeTyjsfJSeurq6uazWj
 /9k=
 ''';
-// END OF FILE - TOTAL LINES: 8547
+// END OF FILE - TOTAL LINES: 9072
