@@ -1,8 +1,11 @@
 'use strict';
-// RS Auto Scan - Activation Code Server (v10)
+// RS Auto Scan - Activation Code + Notice + AI Care Server (v12)
 // Needs two settings (Environment Variables on Render):
 //   MONGODB_URI = your MongoDB Atlas connection string
 //   ADMIN_KEY   = your secret admin password (long, hard to guess)
+// Optional (for the 2nd Customer Care, Gemini AI):
+//   GEMINI_API_KEY = key from Google AI Studio (stays only here, never in the APK)
+//   GEMINI_MODEL   = model name from AI Studio (if empty, a built-in list is tried)
 
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -14,6 +17,18 @@ const DEVICE_FAILS = 3; // wrong codes before a phone is locked
 const IP_FAILS = 20; // shared mobile networks need a higher limit
 const ADMIN_FAILS = 10;
 const FINE_TAKA = 200; // fine for an unused code that expired
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ASK_PER_DEVICE = 25; // AI questions per phone per day
+const ASK_PER_IP = 200;
+const ASK_GLOBAL = 1500; // all phones together per day (cost guard)
+const IMG_MAX_BYTES = 650000; // notice picture, after decoding
+const DEFAULT_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+];
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0 O 1 I L
 
 function makeCode() {
@@ -37,6 +52,7 @@ class MemoryStore {
   constructor() {
     this.codes = new Map();
     this.notes = [];
+    this.imgs = new Map();
   }
   async get(code) {
     const d = this.codes.get(code);
@@ -81,8 +97,23 @@ class MemoryStore {
   async notices(limit) {
     return [...this.notes].sort((a, b) => b.at - a.at).slice(0, limit);
   }
+  // for one customer: notices for everybody + notices only for this code
+  async noticesFor(code, limit) {
+    return [...this.notes]
+      .filter((n) => !n.to || (code && n.to === code))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, limit);
+  }
   async deleteNotice(id) {
     this.notes = this.notes.filter((n) => n.id !== id);
+    this.imgs.delete(id);
+  }
+  async putImage(id, mime, b64) {
+    this.imgs.set(id, { mime, b64 });
+  }
+  async getImage(id) {
+    const i = this.imgs.get(id);
+    return i ? { ...i } : null;
   }
 }
 
@@ -90,6 +121,7 @@ class MongoStore {
   constructor(db) {
     this.codes = db.collection('codes');
     this.notes = db.collection('notices');
+    this.imgs = db.collection('noticeImages');
   }
   async init() {
     await this.codes.createIndex({ code: 1 }, { unique: true });
@@ -137,8 +169,23 @@ class MongoStore {
       .limit(limit)
       .toArray();
   }
+  async noticesFor(code, limit) {
+    const who = code ? [{ to: { $exists: false } }, { to: '' }, { to: code }] : [{ to: { $exists: false } }, { to: '' }];
+    return this.notes
+      .find({ $or: who }, { projection: { _id: 0 } })
+      .sort({ at: -1 })
+      .limit(limit)
+      .toArray();
+  }
   async deleteNotice(id) {
     await this.notes.deleteOne({ id });
+    await this.imgs.deleteOne({ id });
+  }
+  async putImage(id, mime, b64) {
+    await this.imgs.insertOne({ id, mime, b64 });
+  }
+  async getImage(id) {
+    return this.imgs.findOne({ id }, { projection: { _id: 0 } });
   }
 }
 
@@ -183,6 +230,25 @@ class Limiter {
   }
   reset(key) {
     this.map.delete(key);
+  }
+}
+
+// counts requests inside a time window (notices, AI questions)
+class Rate {
+  constructor() {
+    this.map = new Map();
+  }
+  hit(key, limit, windowMs, now) {
+    let e = this.map.get(key);
+    if (!e || now - e.start >= windowMs) e = { start: now, n: 0 };
+    e.n += 1;
+    this.map.set(key, e);
+    if (this.map.size > 5000) {
+      for (const [k, v] of this.map) {
+        if (now - v.start > DAY_MS) this.map.delete(k);
+      }
+    }
+    return e.n <= limit;
   }
 }
 
@@ -283,6 +349,202 @@ async function revokeCode(store, code, now) {
   return true;
 }
 
+// The code of this phone, only when the phone really owns an active code.
+async function ownerCode(store, codeText, deviceId) {
+  const code = normalizeCode(codeText);
+  if (!code) return '';
+  const doc = await store.get(code);
+  if (doc && doc.status === 'used' && doc.deviceId && doc.deviceId === String(deviceId || '')) return code;
+  return '';
+}
+
+// Notices for one customer: everybody's notices + notices meant only for him.
+async function noticesForCustomer(store, req) {
+  const mine = await ownerCode(store, req.code, req.deviceId);
+  const list = await store.noticesFor(mine, 30);
+  return list.map((n) => ({ id: n.id, text: n.text, at: n.at, img: !!n.img, personal: !!n.to }));
+}
+
+// Checks a picture sent by the admin (only PNG or JPEG, small).
+function decodeImage(b64, mime) {
+  if (!b64) return null;
+  if (mime !== 'image/png' && mime !== 'image/jpeg') return { error: 'bad_image' };
+  const s = String(b64);
+  if (s.length > 900000) return { error: 'too_big' };
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(s)) return { error: 'bad_image' };
+  const buf = Buffer.from(s, 'base64');
+  if (buf.length < 100) return { error: 'bad_image' };
+  if (buf.length > IMG_MAX_BYTES) return { error: 'too_big' };
+  const png = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const jpg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if ((mime === 'image/png' && !png) || (mime === 'image/jpeg' && !jpg)) return { error: 'bad_image' };
+  return { b64: buf.toString('base64'), mime };
+}
+
+// Admin sends a notice (text and/or picture) to everybody or to one customer.
+async function addNotice(store, b, now) {
+  const text = String(b.text || '').trim().slice(0, 1000);
+  const img = decodeImage(b.image, b.mime);
+  if (img && img.error) return { ok: false, reason: img.error };
+  if (!text && !img) return { ok: false, reason: 'empty' };
+  let to = '';
+  let toName = '';
+  if (b.to) {
+    to = normalizeCode(b.to);
+    const doc = to ? await store.get(to) : null;
+    if (!doc || doc.status !== 'used') return { ok: false, reason: 'no_customer' };
+    toName = String(doc.issuedTo || '').slice(0, 80);
+  }
+  const id = crypto.randomUUID();
+  if (img) await store.putImage(id, img.mime, img.b64);
+  await store.addNotice({ id, text, at: now, to, toName, img: !!img });
+  return { ok: true, id };
+}
+
+// ---------------------------------------------------------------
+// AI CARE (Gemini). The key lives only on this server.
+// ---------------------------------------------------------------
+const AI_RULES = [
+  'তুমি RS Auto Scan এর 2য় Customer Care। তুমি Dhaka এর গ্যারেজের Mechanic দের গাড়ির OBD Code বুঝাও।',
+  'নিয়ম:',
+  '- সহজ বাংলায়, ছোট ছোট বাক্যে লেখো। Part এর নাম English এ লিখতে পারো।',
+  '- Code বা সমস্যা বুঝালে এই ক্রমে লেখো: সমস্যা কী, কেন হয়, Step 1 Step 2 Step 3 কী করবে, খরচ কেমন (টাকার সংখ্যা বানাবে না), ঝুঁকি।',
+  '- Sensor বা Part গাড়ির ঠিক কোথায় আছে সেটা নিশ্চিত না হলে বানিয়ে বলবে না। বলবে "নিশ্চিত না, Service Manual দেখুন"।',
+  '- ECU তে Write, Calibration, Reset, Airbag বা High Voltage Battery তে হাত দেওয়ার ধাপ কখনো বলবে না। এগুলো বিশেষজ্ঞের কাজ বলবে।',
+  '- "App এর জানা তথ্য" দেওয়া থাকলে সেটার সাথে মিলিয়ে উত্তর দাও, উল্টো কথা বলবে না।',
+  '- গাড়ি বা Code বুঝতে না পারলে সৎভাবে বলো যে নিশ্চিত না।',
+  '- উত্তর 1500 অক্ষরের মধ্যে রাখো। বড় বড় Markdown চিহ্ন (**, #) ব্যবহার করবে না।',
+  'উত্তরের একদম শেষে ঠিক এই ২ লাইন লেখো:',
+  'VIDEO: YouTube এ খোঁজার জন্য ৩ থেকে ৬টা English শব্দ (Code ও গাড়ির নাম সহ)',
+  'CONFIDENT: yes অথবা no (তুমি উত্তর নিয়ে নিশ্চিত হলে yes, না হলে no)',
+].join('\n');
+
+function parseAnswer(raw) {
+  let confident = true;
+  let video = '';
+  const keep = [];
+  for (const ln of String(raw || '').replace(/\r/g, '').split('\n')) {
+    const m1 = ln.match(/^\s*\**\s*VIDEO\s*:\s*\**\s*(.*)$/i);
+    const m2 = ln.match(/^\s*\**\s*CONFIDENT\s*:\s*\**\s*(yes|no)/i);
+    if (m1) {
+      video = m1[1].replace(/[^A-Za-z0-9 .+-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      continue;
+    }
+    if (m2) {
+      confident = m2[1].toLowerCase() === 'yes';
+      continue;
+    }
+    keep.push(ln);
+  }
+  const answer = keep
+    .join('\n')
+    .replace(/\*\*/g, '')
+    .replace(/^\s*[*-]\s+/gm, '• ')
+    .replace(/^#+\s*/gm, '')
+    .trim()
+    .slice(0, 3000);
+  return { answer, confident, video };
+}
+
+let workingModel = '';
+let listedModels = false;
+
+async function logModels(deps) {
+  if (listedModels) return;
+  listedModels = true;
+  try {
+    const r = await deps.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      headers: { 'x-goog-api-key': deps.geminiKey },
+    });
+    const d = await r.json();
+    const names = (d.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => String(m.name || '').replace('models/', ''));
+    console.error('Gemini models you can use (put one in GEMINI_MODEL):', names.slice(0, 60).join(', '));
+  } catch (e) {
+    console.error('Gemini model list failed:', e && e.message);
+  }
+}
+
+async function askGemini(deps, q) {
+  const order = [workingModel, deps.geminiModel, ...DEFAULT_MODELS].filter(Boolean);
+  const models = [...new Set(order)];
+  const info = [];
+  if (q.car) info.push('গাড়ি: ' + q.car);
+  if (q.known) info.push('App এর জানা তথ্য: ' + q.known);
+  info.push('Mechanic এর প্রশ্ন: ' + q.question);
+  const body = {
+    system_instruction: { parts: [{ text: AI_RULES }] },
+    contents: [{ role: 'user', parts: [{ text: info.join('\n') }] }],
+    generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
+  };
+  for (const m of models) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 40000);
+    let resp;
+    try {
+      resp = await deps.fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': deps.geminiKey },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        }
+      );
+    } catch (e) {
+      clearTimeout(timer);
+      console.error('Gemini network error:', e && e.message);
+      return { ok: false, reason: 'ai_error' };
+    }
+    clearTimeout(timer);
+    if (resp.status === 404 || resp.status === 400) {
+      let t = '';
+      try { t = (await resp.text()).slice(0, 160); } catch (e) { /* ignore */ }
+      console.error('Gemini model ' + m + ' not usable (' + resp.status + '): ' + t);
+      continue;
+    }
+    if (resp.status === 429) return { ok: false, reason: 'ai_busy' };
+    if (resp.status === 401 || resp.status === 403) {
+      console.error('Gemini key refused (' + resp.status + '). Check GEMINI_API_KEY.');
+      return { ok: false, reason: 'ai_key' };
+    }
+    if (!resp.ok) {
+      console.error('Gemini error status ' + resp.status);
+      return { ok: false, reason: 'ai_error' };
+    }
+    let data;
+    try { data = await resp.json(); } catch (e) { return { ok: false, reason: 'ai_error' }; }
+    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+    const text = parts.map((p) => p.text || '').join('');
+    if (!text.trim()) return { ok: false, reason: 'ai_error' };
+    workingModel = m;
+    const r = parseAnswer(text);
+    if (!r.answer) return { ok: false, reason: 'ai_error' };
+    return { ok: true, answer: r.answer, confident: r.confident, video: r.video };
+  }
+  await logModels(deps);
+  return { ok: false, reason: 'ai_error' };
+}
+
+// A customer asks the AI. Only a phone with an active code may ask.
+async function ask(store, rate, deps, req, now) {
+  const deviceId = String(req.deviceId || '');
+  if (!(await ownerCode(store, req.code, deviceId))) return { ok: false, reason: 'no_license' };
+  if (!deps.geminiKey) return { ok: false, reason: 'ai_off' };
+  const question = String(req.question || '').trim().slice(0, 600);
+  if (!question) return { ok: false, reason: 'empty' };
+  const okDevice = rate.hit('q:' + deviceId, deps.askPerDevice || ASK_PER_DEVICE, DAY_MS, now);
+  const okIp = rate.hit('qi:' + (req.ip || '?'), ASK_PER_IP, DAY_MS, now);
+  const okAll = rate.hit('qg', deps.askGlobal || ASK_GLOBAL, DAY_MS, now);
+  if (!okDevice || !okIp || !okAll) return { ok: false, reason: 'limit' };
+  return askGemini(deps, {
+    question,
+    car: String(req.car || '').slice(0, 80),
+    known: String(req.known || '').slice(0, 1500),
+  });
+}
+
 // ---------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------
@@ -298,13 +560,14 @@ function clientIp(req) {
   return req.socket.remoteAddress || '?';
 }
 
-function readJson(req) {
+function readJson(req, max) {
+  const limit = max || 20000;
   return new Promise((resolve, reject) => {
     let size = 0;
     const parts = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 20000) {
+      if (size > limit) {
         reject(new Error('too big'));
         req.destroy();
         return;
@@ -333,7 +596,9 @@ function send(res, status, body, type) {
   res.end(isText ? body : JSON.stringify(body));
 }
 
-function createHandler(store, adminKey, limiter) {
+function createHandler(store, adminKey, limiter, deps) {
+  const rate = new Rate();
+  const cfg = deps || {};
   return async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const path = url.pathname;
@@ -345,8 +610,29 @@ function createHandler(store, adminKey, limiter) {
         return send(res, 200, ADMIN_HTML, 'text/html; charset=utf-8');
       }
       if (req.method === 'GET' && path === '/api/notices') {
-        const list = await store.notices(5);
-        return send(res, 200, { notices: list.map((n) => ({ id: n.id, text: n.text, at: n.at })) });
+        // old apps: notices for everybody only
+        const list = await store.noticesFor('', 20);
+        return send(res, 200, { notices: list.map((n) => ({ id: n.id, text: n.text, at: n.at, img: !!n.img })) });
+      }
+      if (req.method === 'POST' && path === '/api/notices') {
+        if (!rate.hit('n:' + ip, 300, 10 * 60 * 1000, now)) return send(res, 429, { ok: false, reason: 'slow_down' });
+        const b = await readJson(req);
+        return send(res, 200, { notices: await noticesForCustomer(store, { code: b.code, deviceId: b.deviceId }) });
+      }
+      if (req.method === 'GET' && path.startsWith('/api/notice/img/')) {
+        if (!rate.hit('m:' + ip, 600, 10 * 60 * 1000, now)) return send(res, 429, { ok: false, reason: 'slow_down' });
+        const img = await store.getImage(path.slice('/api/notice/img/'.length));
+        if (!img) return send(res, 404, { ok: false, reason: 'not_found' });
+        res.writeHead(200, {
+          'Content-Type': img.mime,
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        return res.end(Buffer.from(img.b64, 'base64'));
+      }
+      if (req.method === 'POST' && path === '/api/ask') {
+        const b = await readJson(req, 12000);
+        return send(res, 200, await ask(store, rate, cfg, { ...b, ip }, now));
       }
       if (req.method === 'POST' && path === '/api/activate') {
         const b = await readJson(req);
@@ -387,11 +673,9 @@ function createHandler(store, adminKey, limiter) {
           return send(res, 200, { ok: await markFinePaid(store, b.code, now) });
         }
         if (req.method === 'POST' && path === '/api/admin/notice') {
-          const b = await readJson(req);
-          const text = String(b.text || '').trim().slice(0, 500);
-          if (!text) return send(res, 400, { ok: false, reason: 'empty' });
-          await store.addNotice({ id: crypto.randomUUID(), text, at: now });
-          return send(res, 200, { ok: true });
+          const b = await readJson(req, 1000000);
+          const r = await addNotice(store, b, now);
+          return send(res, r.ok ? 200 : 400, r);
         }
         if (req.method === 'POST' && path === '/api/admin/notice/delete') {
           const b = await readJson(req);
@@ -399,7 +683,10 @@ function createHandler(store, adminKey, limiter) {
           return send(res, 200, { ok: true });
         }
         if (req.method === 'GET' && path === '/api/admin/notices') {
-          return send(res, 200, { notices: await store.notices(20) });
+          const list = await store.notices(50);
+          return send(res, 200, {
+            notices: list.map((n) => ({ id: n.id, text: n.text, at: n.at, to: n.to || '', toName: n.toName || '', img: !!n.img })),
+          });
         }
       }
       return send(res, 404, { ok: false, reason: 'not_found' });
@@ -619,7 +906,13 @@ async function main() {
   await store.init();
   await ensureReady(store);
   const limiter = new Limiter();
-  http.createServer(createHandler(store, adminKey, limiter)).listen(PORT, () => {
+  const deps = {
+    fetch: globalThis.fetch,
+    geminiKey: process.env.GEMINI_API_KEY || '',
+    geminiModel: process.env.GEMINI_MODEL || '',
+  };
+  if (!deps.geminiKey) console.log('GEMINI_API_KEY not set: 2nd Customer Care (AI) is off.');
+  http.createServer(createHandler(store, adminKey, limiter, deps)).listen(PORT, () => {
     console.log('RS Auto Scan server running on port ' + PORT);
   });
   setInterval(() => {
@@ -634,4 +927,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { markFinePaid, FINE_TAKA, MemoryStore, Limiter, createHandler, activate, issueCode, revokeCode, checkLicense, ensureReady, normalizeCode, makeCode, VALID_MS, LOCK_MS };
+module.exports = { Rate, addNotice, noticesForCustomer, ask, parseAnswer, decodeImage, markFinePaid, FINE_TAKA, MemoryStore, Limiter, createHandler, activate, issueCode, revokeCode, checkLicense, ensureReady, normalizeCode, makeCode, VALID_MS, LOCK_MS };
