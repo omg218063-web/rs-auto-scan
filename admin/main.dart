@@ -1,14 +1,18 @@
 // =============================================================
-// RS ADMIN - Admin app for RS Auto Scan (v10)
+// RS ADMIN - Admin app for RS Auto Scan (v12)
 // Opens with the Admin Password. Talks to your Render server.
 // Works offline with the last saved data. Online, it syncs.
 // =============================================================
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -96,6 +100,31 @@ bool fineDue(Map<String, dynamic> c) =>
     effStatus(c) == 'expired' &&
     c['finePaid'] != true &&
     (c['fine'] == null || numOf(c['fine']) > 0);
+
+String noticeProblem(String r) {
+  if (r == 'too_big') return 'ছবি অনেক বড়। ছোট ছবি দিন।';
+  if (r == 'bad_image') return 'এই ছবি নেওয়া যাবে না (শুধু PNG বা JPG)।';
+  if (r == 'no_customer') return 'এই Customer এর Code এখন চালু নেই।';
+  if (r == 'empty') return 'লেখা বা ছবি দিন।';
+  return 'Server এ সমস্যা হয়েছে, একটু পরে আবার চেষ্টা করুন';
+}
+
+// "সবাই" or "শুধু Rahim" for a notice or a waiting notice job.
+String whoText(Map<String, dynamic> n) {
+  final to = '${n['to'] ?? ''}';
+  if (to.isEmpty) return 'সবাই';
+  return 'শুধু ${n['toName'] ?? ''}';
+}
+
+String sniffMime(Uint8List b) {
+  if (b.length > 4 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
+    return 'image/png';
+  }
+  if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  return '';
+}
 
 String customerKey(Map<String, dynamic> c) {
   final phone = '${c['phone'] ?? ''}'.trim();
@@ -311,7 +340,11 @@ class AdminState extends ChangeNotifier {
         } else if (q['type'] == 'fine') {
           r = await request('POST', '/api/admin/fine/paid', {'code': q['code']}, seconds);
         } else if (q['type'] == 'notice') {
-          r = await request('POST', '/api/admin/notice', {'text': q['text']}, seconds);
+          r = await request('POST', '/api/admin/notice',
+              {'text': q['text'], 'to': q['to'] ?? ''}, seconds);
+          if (r != null && r.status == 400) {
+            error = noticeProblem('${r.body['reason']}');
+          }
         } else {
           queue.removeAt(0);
           continue;
@@ -399,8 +432,29 @@ class AdminState extends ChangeNotifier {
   Future<void> fineDone(String code) =>
       queueJob({'type': 'fine', 'code': code});
 
-  Future<void> sendNotice(String text) =>
-      queueJob({'type': 'notice', 'text': text});
+  // Text only: waits for Internet if offline. With a picture: needs Internet now.
+  Future<void> sendNotice(String text,
+      {String to = '',
+      String toName = '',
+      Uint8List? image,
+      String mime = ''}) async {
+    if (image != null) {
+      final r = await request(
+          'POST',
+          '/api/admin/notice',
+          {'text': text, 'to': to, 'image': base64Encode(image), 'mime': mime},
+          90);
+      if (r == null) throw 'Internet নেই। ছবি সহ Notice পাঠাতে Internet লাগে।';
+      if (r.status == 401) throw 'Admin Password ভুল';
+      if (r.status != 200 || r.body['ok'] != true) {
+        throw noticeProblem('${r.body['reason']}');
+      }
+      online = true;
+      await sync();
+      return;
+    }
+    await queueJob({'type': 'notice', 'text': text, 'to': to, 'toName': toName});
+  }
 
   Future<void> deleteNotice(String id) async {
     final r = await request('POST', '/api/admin/notice/delete', {'id': id});
@@ -1194,7 +1248,7 @@ class _CodeListPageState extends State<CodeListPage> {
 }
 
 // -------------------------------------------------------------
-// d) NOTICE
+// d) NOTICE (everybody or one customer, with text and / or picture)
 // -------------------------------------------------------------
 class NoticePage extends StatefulWidget {
   const NoticePage({super.key});
@@ -1204,6 +1258,11 @@ class NoticePage extends StatefulWidget {
 
 class _NoticePageState extends State<NoticePage> {
   final box0 = TextEditingController();
+  bool toOne = false;
+  String target = '';
+  Uint8List? img;
+  String imgMime = '';
+  bool sending = false;
 
   @override
   void dispose() {
@@ -1211,17 +1270,88 @@ class _NoticePageState extends State<NoticePage> {
     super.dispose();
   }
 
-  Future<void> send() async {
-    final text = box0.text.trim();
-    if (text.isEmpty) {
-      say(context, 'আগে Notice লিখুন');
+  List<Map<String, dynamic>> get customers => [
+        for (final c in admin.view)
+          if (effStatus(c) == 'used') c
+      ];
+
+  String nameOf(String code) {
+    for (final c in customers) {
+      if ('${c['code']}' == code) {
+        final n = '${c['issuedTo'] ?? ''}'.trim();
+        return n.isEmpty ? code : n;
+      }
+    }
+    return code;
+  }
+
+  void takeImage(Uint8List bytes) {
+    final mime = sniffMime(bytes);
+    if (mime.isEmpty) {
+      say(context, 'এই ছবি নেওয়া যাবে না (শুধু PNG বা JPG)');
       return;
     }
-    box0.clear();
-    await admin.sendNotice(text);
-    if (mounted) {
-      say(context,
-          admin.online ? 'সবার কাছে পাঠানো হয়েছে ✅' : 'Internet আসলে পাঠানো হবে');
+    if (bytes.length > 600000) {
+      say(context, 'ছবি অনেক বড়। ছোট ছবি দিন।');
+      return;
+    }
+    setState(() {
+      img = bytes;
+      imgMime = mime;
+    });
+  }
+
+  Future<void> pickPhoto() async {
+    try {
+      final x = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1024,
+          maxHeight: 1024,
+          imageQuality: 70);
+      if (x == null) return;
+      final bytes = await x.readAsBytes();
+      if (mounted) takeImage(bytes);
+    } catch (e) {
+      if (mounted) say(context, 'Gallery থেকে ছবি আনা যায়নি');
+    }
+  }
+
+  Future<void> makePoster() async {
+    final bytes = await Navigator.push<Uint8List>(
+        context, MaterialPageRoute(builder: (_) => const PosterPage()));
+    if (bytes != null && mounted) takeImage(bytes);
+  }
+
+  Future<void> send() async {
+    final text = box0.text.trim();
+    if (text.isEmpty && img == null) {
+      say(context, 'আগে লেখা লিখুন বা ছবি দিন');
+      return;
+    }
+    if (toOne && target.isEmpty) {
+      say(context, 'কাকে পাঠাবেন, সেই Customer select করুন');
+      return;
+    }
+    final name = toOne ? nameOf(target) : '';
+    setState(() => sending = true);
+    try {
+      await admin.sendNotice(text,
+          to: toOne ? target : '', toName: name, image: img, mime: imgMime);
+      if (!mounted) return;
+      box0.clear();
+      setState(() {
+        img = null;
+        imgMime = '';
+      });
+      say(
+          context,
+          admin.online
+              ? (toOne ? '$name কে পাঠানো হয়েছে ✅' : 'সবার কাছে পাঠানো হয়েছে ✅')
+              : 'Internet আসলে পাঠানো হবে');
+    } catch (e) {
+      if (mounted) say(context, '$e');
+    } finally {
+      if (mounted) setState(() => sending = false);
     }
   }
 
@@ -1233,6 +1363,20 @@ class _NoticePageState extends State<NoticePage> {
     }
   }
 
+  Widget thumb(Map<String, dynamic> n) {
+    if (n['img'] != true) return const Icon(Icons.notifications, size: 36);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: Image.network(
+        '${admin.server}/api/notice/img/${n['id']}',
+        width: 56,
+        height: 56,
+        fit: BoxFit.cover,
+        errorBuilder: (c, e, st) => const Icon(Icons.image, size: 36),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -1240,8 +1384,10 @@ class _NoticePageState extends State<NoticePage> {
       builder: (context, _) {
         final waiting = [
           for (final q in admin.queue)
-            if (q['type'] == 'notice') '${q['text']}'
+            if (q['type'] == 'notice') '${whoText(q)}: ${q['text']}'
         ];
+        final list = customers;
+        final chosen = list.any((c) => '${c['code']}' == target) ? target : null;
         return Scaffold(
           appBar: AppBar(title: const Text('Notice')),
           body: SafeArea(
@@ -1249,13 +1395,98 @@ class _NoticePageState extends State<NoticePage> {
               TextField(
                 controller: box0,
                 maxLines: 4,
-                maxLength: 500,
+                maxLength: 1000,
                 decoration: const InputDecoration(
-                    hintText: 'Notice লিখুন (নতুন দাম, Update ইত্যাদি)',
+                    hintText: 'Notice লিখুন (যেমন: আগামীকাল গ্যারেজ বন্ধ)',
                     border: OutlineInputBorder()),
               ),
-              BigButton('সবার কাছে পাঠান', Icons.send, kOrange, send),
-              box('সবার App এ Pop-up আসবে (যাদের ফোনে Internet আছে ও App খুলবে)।',
+              heading('কাকে পাঠাবেন?'),
+              Wrap(spacing: 10, children: [
+                ChoiceChip(
+                  label: const Text('সবাইকে'),
+                  selected: !toOne,
+                  onSelected: (_) => setState(() => toOne = false),
+                ),
+                ChoiceChip(
+                  label: const Text('একজনকে'),
+                  selected: toOne,
+                  onSelected: (_) => setState(() => toOne = true),
+                ),
+              ]),
+              if (toOne && list.isEmpty)
+                box('এখনো কোনো Customer এর Code ব্যবহার হয়নি। Customer Code Unlock করার পর এখানে নাম আসবে।',
+                    const Color(0xFF5A4300)),
+              if (toOne && list.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: DropdownButtonFormField<String>(
+                    value: chosen,
+                    isExpanded: true,
+                    hint: const Text('Customer select করুন'),
+                    items: [
+                      for (final c in list)
+                        DropdownMenuItem<String>(
+                          value: '${c['code']}',
+                          child: Text(
+                              '${c['issuedTo'] ?? ''} (${c['phone'] ?? ''})',
+                              overflow: TextOverflow.ellipsis),
+                        )
+                    ],
+                    onChanged: (v) => setState(() => target = v ?? ''),
+                    decoration:
+                        const InputDecoration(border: OutlineInputBorder()),
+                  ),
+                ),
+              heading('ছবি (চাইলে)'),
+              Row(children: [
+                Expanded(
+                    child: OutlinedButton.icon(
+                        onPressed: sending ? null : pickPhoto,
+                        icon: const Icon(Icons.photo_library),
+                        label: const Text('Gallery থেকে'))),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: OutlinedButton.icon(
+                        onPressed: sending ? null : makePoster,
+                        icon: const Icon(Icons.brush),
+                        label: const Text('ছবি বানান'))),
+              ]),
+              if (img != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Stack(children: [
+                    ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.memory(img!,
+                            width: double.infinity, fit: BoxFit.cover)),
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: CircleAvatar(
+                        backgroundColor: Colors.black54,
+                        child: IconButton(
+                            onPressed: () => setState(() {
+                                  img = null;
+                                  imgMime = '';
+                                }),
+                            icon: const Icon(Icons.close, color: Colors.white)),
+                      ),
+                    ),
+                  ]),
+                ),
+              BigButton(
+                  sending
+                      ? 'পাঠানো হচ্ছে...'
+                      : (toOne ? 'এই একজনকে পাঠান' : 'সবার কাছে পাঠান'),
+                  Icons.send,
+                  kOrange,
+                  sending ? null : send),
+              box(
+                  toOne
+                      ? 'শুধু এই Customer এর App এ যাবে। আর কেউ দেখবে না।'
+                      : 'সব Customer এর App এ যাবে (যাদের ফোনে Internet আছে ও App খুলবে)।',
+                  const Color(0xFF263859)),
+              box('ছবি সহ Notice পাঠাতে Internet লাগে। শুধু লেখা হলে Offline এ রেখে দিলে Internet আসলে নিজে যাবে।',
                   const Color(0xFF263859)),
               if (waiting.isNotEmpty) heading('পাঠানো বাকি'),
               for (final w in waiting) box('⏳ $w', const Color(0xFF5A4300)),
@@ -1266,8 +1497,10 @@ class _NoticePageState extends State<NoticePage> {
               for (final n in admin.notices)
                 Card(
                   child: ListTile(
-                    title: Text('${n['text']}'),
-                    subtitle: Text(fmtDate(numOf(n['at']))),
+                    leading: thumb(n),
+                    title: Text(
+                        '${n['text']}'.isEmpty ? '(শুধু ছবি)' : '${n['text']}'),
+                    subtitle: Text('${whoText(n)}  •  ${fmtDate(numOf(n['at']))}'),
                     trailing: IconButton(
                         onPressed: () => remove('${n['id']}'),
                         icon: const Icon(Icons.delete)),
@@ -1277,6 +1510,122 @@ class _NoticePageState extends State<NoticePage> {
           ),
         );
       },
+    );
+  }
+}
+
+// Makes a simple picture from text on a coloured background.
+class PosterPage extends StatefulWidget {
+  const PosterPage({super.key});
+  @override
+  State<PosterPage> createState() => _PosterPageState();
+}
+
+class _PosterPageState extends State<PosterPage> {
+  final text0 = TextEditingController(text: 'আগামীকাল গ্যারেজ বন্ধ');
+  final shot = GlobalKey();
+  int pick = 0;
+  bool busy = false;
+  static const List<Color> bgs = [
+    Color(0xFFC62828),
+    Color(0xFF2E7D32),
+    Color(0xFF1565C0),
+    Color(0xFFE65100),
+    Color(0xFFFFC107),
+  ];
+  static const List<String> names = ['লাল', 'সবুজ', 'নীল', 'কমলা', 'হলুদ'];
+
+  @override
+  void dispose() {
+    text0.dispose();
+    super.dispose();
+  }
+
+  Future<void> done() async {
+    setState(() => busy = true);
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      final boundary =
+          shot.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final image = await boundary.toImage(pixelRatio: 2.0);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) throw 'no data';
+      final bytes = data.buffer.asUint8List();
+      if (!mounted) return;
+      Navigator.pop(context, bytes);
+    } catch (e) {
+      if (mounted) {
+        setState(() => busy = false);
+        say(context, 'ছবি বানানো যায়নি, আবার চেষ্টা করুন');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = pick == 4 ? Colors.black87 : Colors.white;
+    return Scaffold(
+      appBar: AppBar(title: const Text('ছবি বানান')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(14), children: [
+          Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: RepaintBoundary(
+                key: shot,
+                child: Container(
+                  width: 360,
+                  height: 203,
+                  color: bgs[pick],
+                  padding: const EdgeInsets.all(16),
+                  child: Column(children: [
+                    Expanded(
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: SizedBox(
+                            width: 320,
+                            child: Text(text0.text,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.bold,
+                                    color: fg)),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Text('RS Auto Scan',
+                        style: TextStyle(fontSize: 12, color: fg)),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: text0,
+            maxLines: 3,
+            maxLength: 120,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+                hintText: 'ছবিতে কী লিখবেন', border: OutlineInputBorder()),
+          ),
+          heading('রং'),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (int i = 0; i < bgs.length; i++)
+              ChoiceChip(
+                label: Text(names[i]),
+                selected: pick == i,
+                selectedColor: bgs[i],
+                onSelected: (_) => setState(() => pick = i),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          BigButton(busy ? 'বানানো হচ্ছে...' : 'এই ছবি ব্যবহার করুন',
+              Icons.check, kGreen, busy ? null : done),
+        ]),
+      ),
     );
   }
 }
@@ -1444,4 +1793,4 @@ class CustomersPage extends StatelessWidget {
     );
   }
 }
-// END OF FILE - TOTAL LINES: 1447
+// END OF FILE - TOTAL LINES: 1796
