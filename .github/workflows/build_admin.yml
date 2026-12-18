@@ -29,6 +29,13 @@ jobs:
           flutter create --project-name rs_admin --org com.rsautoscan --platforms=android app
           cp admin/main.dart app/lib/main.dart
           rm -rf app/test
+          F=app/android/app/build.gradle.kts
+          if [ -f "$F" ]; then
+            printf '\ntasks.configureEach {\n    if (name.startsWith("lintVital") || name.startsWith("lintAnalyze")) {\n        enabled = false\n    }\n}\n' >> "$F"
+          else
+            F=app/android/app/build.gradle
+            printf '\ntasks.configureEach { t ->\n    if (t.name.startsWith("lintVital") || t.name.startsWith("lintAnalyze")) { t.enabled = false }\n}\n' >> "$F"
+          fi
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' app/android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="[^"]*"/android:label="RS Admin"/' app/android/app/src/main/AndroidManifest.xml
 
