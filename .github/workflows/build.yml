@@ -5,6 +5,9 @@ on:
   push:
     paths-ignore:
       - data.json
+      - server/**
+      - admin/**
+      - .github/workflows/build_admin.yml
   workflow_dispatch:
 
 jobs:
@@ -38,7 +41,7 @@ jobs:
       - name: Build APK
         working-directory: app
         run: |
-          flutter pub add shared_preferences bluetooth_serial_next
+          flutter pub add shared_preferences bluetooth_serial_next url_launcher
           flutter build apk --release
 
       - uses: actions/upload-artifact@v7
