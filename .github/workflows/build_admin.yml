@@ -23,6 +23,7 @@ jobs:
         with:
           channel: stable
 
+      # Make a new Flutter project, then put admin/main.dart inside it
       - name: Create project
         run: |
           flutter create --project-name rs_admin --org com.rsautoscan --platforms=android app
@@ -34,7 +35,7 @@ jobs:
       - name: Build APK
         working-directory: app
         run: |
-          flutter pub add shared_preferences
+          flutter pub add shared_preferences image_picker
           flutter build apk --release
 
       - uses: actions/upload-artifact@v7
